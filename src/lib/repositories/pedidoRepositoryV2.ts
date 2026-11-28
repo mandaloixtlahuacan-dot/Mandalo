@@ -6,6 +6,7 @@ import { normalizePhone } from "@/lib/roles";
 import { resetChatHistory } from "@/lib/messages";
 import { parseDiasCerrado } from "@/lib/services/businessHours";
 import type { OrderState } from "@/lib/orderStateMachine";
+import { stampCaptureSnapshot } from "@/lib/captureFunnel";
 import { formatSpecificItemLine, type PedidoItemInput, type PedidoSnapshot, type PedidoV2Record } from "@/lib/services/captureEngine";
 import { listaFetchMode, listaSqlTokens, LISTA_SEARCH_LIMIT, rankListaCandidates } from "@/lib/storeProductSearch";
 
@@ -165,7 +166,13 @@ export async function updatePedidoSnapshot(params: {
   if (readError) throw readError;
 
   const metadata = toPlainObject(current?.metadata_json as Record<string, unknown> | null);
-  metadata.capture_snapshot = toPlainObject(params.snapshot as unknown as Record<string, unknown>);
+  const nowIso = new Date().toISOString();
+  metadata.capture_snapshot = stampCaptureSnapshot({
+    previous: toPlainObject(metadata.capture_snapshot as Record<string, unknown> | null),
+    next: toPlainObject(params.snapshot as unknown as Record<string, unknown>),
+    estado: params.estado,
+    nowIso,
+  });
 
   const { error } = await supabase
     .from("pedidos")
@@ -175,7 +182,7 @@ export async function updatePedidoSnapshot(params: {
       latitud: params.latitud ?? null,
       longitud: params.longitud ?? null,
       metadata_json: metadata,
-      updated_at: new Date().toISOString(),
+      updated_at: nowIso,
     })
     .eq("id", params.pedidoId);
   if (error) throw error;
@@ -743,9 +750,9 @@ export async function setPedidoEstado(params: {
   }
 }
 
-// Retención (CLAUDE.md Sección 4): "solo se conservan pedidos activos. Al
-// llegar a entregado o cancelado, el registro se elimina (no se guarda
-// historial)". pedido_tiendas/pedido_items/pedido_eventos caen por cascada
+// Retención (CLAUDE.md Sección 4): la fila viva se elimina al llegar a
+// entregado o cancelado. Antes se copia a pedidos_historial. pedido_tiendas,
+// pedido_items y pedido_eventos caen por cascada
 // (on delete cascade, ver supabase/migrations/20260804_fase1_esquema_definitivo.sql
 // y 20260805_fase2_pedidos_metadata.sql); admin_notificaciones.pedido_id usa
 // on delete set null, así que el outbox ya enviado no se pierde.
@@ -891,11 +898,93 @@ async function archiveConversation(params: { pedidoId: number; customerPhone: st
   if (error) throw error;
 }
 
+export function historialRelationMissing(error: unknown): boolean {
+  const row = error as { message?: string; code?: string } | null;
+  const code = String(row?.code ?? "");
+  const message = String(row?.message ?? "").toLowerCase();
+  return (
+    code === "42P01" ||
+    code === "PGRST205" ||
+    message.includes("does not exist") ||
+    message.includes("schema cache") ||
+    message.includes("could not find the table")
+  );
+}
+
+/**
+ * Copia el pedido antes de borrarlo. "missing" = la tabla aún no existe.
+ * "failed" = no se pudo guardar y NO se debe borrar. "saved" = ya está en historial.
+ */
+async function savePedidoHistorial(params: { pedidoId: number; motivo?: string | null }): Promise<"saved" | "missing" | "failed"> {
+  const supabase = getSupabaseAdmin();
+  const { data: pedido, error: pedidoError } = await supabase.from("pedidos").select("*").eq("id", params.pedidoId).maybeSingle();
+  if (pedidoError) {
+    if (historialRelationMissing(pedidoError)) return "missing";
+    console.error("[pedidoRepository] no se pudo leer el pedido para el historial", pedidoError.message);
+    return "failed";
+  }
+  if (!pedido) return "saved";
+
+  const { data: tiendas, error: tiendaError } = await supabase.from("pedido_tiendas").select("*").eq("pedido_id", params.pedidoId);
+  if (tiendaError) {
+    console.error("[pedidoRepository] no se pudieron leer las tiendas del historial", tiendaError.message);
+    return "failed";
+  }
+  const tiendaRows = (tiendas ?? []) as UnknownRow[];
+  const tiendaIds = tiendaRows.map((row) => Number(row.id)).filter((id) => Number.isInteger(id));
+  let items: UnknownRow[] = [];
+  if (tiendaIds.length) {
+    const itemResult = await supabase.from("pedido_items").select("*").in("pedido_tienda_id", tiendaIds);
+    if (itemResult.error) {
+      console.error("[pedidoRepository] no se pudieron leer los productos del historial", itemResult.error.message);
+      return "failed";
+    }
+    items = (itemResult.data ?? []) as UnknownRow[];
+  }
+  const pedidoRow = pedido as UnknownRow;
+  const metadata = toPlainObject(pedidoRow.metadata_json as Record<string, unknown> | null);
+  const motivo =
+    cleanText(params.motivo) ??
+    (typeof metadata.cancelled_reason === "string" ? metadata.cancelled_reason : null);
+  const pedidoTiendas = tiendaRows.map((tienda) => ({
+    ...tienda,
+    pedido_items: items.filter((item) => Number(item.pedido_tienda_id) === Number(tienda.id)),
+  }));
+  const { error } = await supabase.from("pedidos_historial").upsert(
+    {
+      pedido_id: params.pedidoId,
+      cliente_telefono: pedidoRow.cliente_telefono ?? null,
+      estado_final: String(pedidoRow.estado ?? "cancelado"),
+      motivo,
+      origen: "retencion",
+      pedido: pedidoRow,
+      pedido_tiendas: pedidoTiendas,
+      archivado_at: new Date().toISOString(),
+    },
+    { onConflict: "pedido_id" },
+  );
+  if (!error) return "saved";
+  if (historialRelationMissing(error)) {
+    console.error("[pedidoRepository] pedidos_historial no existe; el cierre borra como antes");
+    return "missing";
+  }
+  console.error("[pedidoRepository] no se guardó el historial; el pedido se queda en pedidos", error.message);
+  return "failed";
+}
+
 export async function finalizePedidoRetention(params: {
   pedidoId: number;
   customerPhone: string;
   motivo?: string | null;
 }): Promise<void> {
+  const historial = await savePedidoHistorial(params).catch((error: unknown) => {
+    if (historialRelationMissing(error)) return "missing" as const;
+    console.error(
+      "[pedidoRepository] falló la copia del historial",
+      error instanceof Error ? error.message : error,
+    );
+    return "failed" as const;
+  });
   await archiveConversation(params).catch((error: unknown) => {
     console.error(
       "[pedidoRepository] no se pudo archivar la conversación",
@@ -903,6 +992,7 @@ export async function finalizePedidoRetention(params: {
     );
   });
   await resetChatHistory(params.customerPhone);
+  if (historial === "failed") return;
   await deletePedido(params.pedidoId);
 }
 

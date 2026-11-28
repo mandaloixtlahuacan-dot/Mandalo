@@ -97,13 +97,62 @@ function parseList(value: unknown): unknown[] {
   return text.split(",").map((item) => item.trim()).filter(Boolean);
 }
 
+function walkJson(row: MemoryRow, path: string): unknown {
+  const parts = path.split("->").filter(Boolean);
+  let current: unknown = row;
+  for (const part of parts) {
+    if (!current || typeof current !== "object" || Array.isArray(current)) return null;
+    current = (current as MemoryRow)[part];
+  }
+  return current === undefined ? null : current;
+}
+
 function cellOf(row: MemoryRow, column: string): unknown {
-  const arrow = column.match(/^([A-Za-z0-9_]+)->>([A-Za-z0-9_]+)$/);
-  if (!arrow) return row[column];
-  const parent = row[arrow[1]];
+  const textAt = column.lastIndexOf("->>");
+  if (textAt === -1) {
+    if (!column.includes("->")) return row[column];
+    return walkJson(row, column);
+  }
+  const left = column.slice(0, textAt);
+  const key = column.slice(textAt + 3);
+  const parent = left.includes("->") ? walkJson(row, left) : row[left];
   if (!parent || typeof parent !== "object" || Array.isArray(parent)) return null;
-  const value = (parent as MemoryRow)[arrow[2]];
+  const value = (parent as MemoryRow)[key];
   return value === undefined ? null : value;
+}
+
+function parseMemoryFilter(clause: string): { column: string; op: string; value: string } | null {
+  const ops = ["lte", "gte", "lt", "gt", "neq", "eq", "is"];
+  for (const op of ops) {
+    const token = `.${op}.`;
+    const at = clause.indexOf(token);
+    if (at > 0) return { column: clause.slice(0, at), op, value: clause.slice(at + token.length) };
+  }
+  return null;
+}
+
+function memoryClause(row: MemoryRow, clause: string): boolean {
+  const text = clause.trim();
+  if (text.startsWith("and(") && text.endsWith(")")) {
+    return splitTop(text.slice(4, -1)).every((part) => memoryClause(row, part));
+  }
+  const parsed = parseMemoryFilter(text);
+  if (!parsed) return false;
+  const cell = cellOf(row, parsed.column);
+  if (parsed.op === "is") return parsed.value === "null" ? cell == null : same(cell, parsed.value);
+  if (cell == null) return false;
+  const left = String(cell);
+  if (parsed.op === "lte") return left <= parsed.value;
+  if (parsed.op === "gte") return left >= parsed.value;
+  if (parsed.op === "lt") return left < parsed.value;
+  if (parsed.op === "gt") return left > parsed.value;
+  if (parsed.op === "eq") return same(cell, parsed.value);
+  if (parsed.op === "neq") return !same(cell, parsed.value);
+  return false;
+}
+
+function memoryOr(row: MemoryRow, expr: string): boolean {
+  return splitTop(expr).some((part) => memoryClause(row, part));
 }
 
 function ilikeMatch(cell: unknown, pattern: string): boolean {
@@ -131,6 +180,7 @@ export class MemoryDatabase {
       "configuracion",
       "zonas_cobertura",
       "conversaciones_archivo",
+      "pedidos_historial",
       "whatsapp_mensajes_procesados",
       "metricas",
     ]) {
@@ -201,6 +251,7 @@ export class MemoryDatabase {
 
 class MemoryQuery implements PromiseLike<QueryResult> {
   private filters: Filter[] = [];
+  private orExpr: string | null = null;
   private columns = "*";
   private head = false;
   private countExact = false;
@@ -229,6 +280,11 @@ class MemoryQuery implements PromiseLike<QueryResult> {
 
   eq(column: string, value: unknown): this {
     this.filters.push({ kind: "eq", column, value });
+    return this;
+  }
+
+  or(filters: string): this {
+    this.orExpr = filters;
     return this;
   }
 
@@ -298,6 +354,7 @@ class MemoryQuery implements PromiseLike<QueryResult> {
   }
 
   private matches(row: MemoryRow): boolean {
+    if (this.orExpr && !memoryOr(row, this.orExpr)) return false;
     return this.filters.every((filter) => {
       const cell = cellOf(row, filter.column);
       if (filter.kind === "eq") return same(cell, filter.value);

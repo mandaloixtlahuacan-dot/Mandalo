@@ -10,6 +10,40 @@ export const INACTIVE_CANCEL_REASON = "inactivo";
 /** Más de 3 horas sin movimiento: el worker lo cancela en silencio. */
 export const INACTIVE_AFTER_MS = 3 * 60 * 60 * 1000;
 
+/** Un solo «¿seguimos?» después de ~10 min en selección de productos. */
+export const BUILDING_NUDGE_AFTER_MS = 10 * 60 * 1000;
+
+export const BUILDING_NUDGE_TEXT =
+  "🛒 *¿Seguimos con tu pedido?*\n\nSi ya no lo quieres, escribe *ya no*.";
+
+/** Apagado salvo BUILDING_NUDGE=on (también 1, true o yes). */
+export function buildingNudgeEnabled(): boolean {
+  const value = String(process.env.BUILDING_NUDGE ?? "").trim().toLowerCase();
+  return value === "on" || value === "1" || value === "true" || value === "yes";
+}
+
+export function shouldSendBuildingNudge(params: {
+  enabled: boolean;
+  estado: string;
+  idleMs: number | null;
+  nudgedAt: string | null;
+  withinMandaloHours: boolean;
+  storeOpen: boolean | null;
+  lastBotText: string;
+  customerSaidStop: boolean;
+}): boolean {
+  if (!params.enabled) return false;
+  if (params.estado !== "seleccion_productos") return false;
+  if (params.nudgedAt) return false;
+  if (params.customerSaidStop) return false;
+  if (params.idleMs == null || params.idleMs < BUILDING_NUDGE_AFTER_MS) return false;
+  if (shouldCancelBuildingForInactivity(params.estado, params.idleMs)) return false;
+  if (!params.withinMandaloHours) return false;
+  if (params.storeOpen === false) return false;
+  if (/quieres cancelar el pedido/i.test(params.lastBotText)) return false;
+  return true;
+}
+
 /** Más de 2 horas: un saludo empieza de cero en vez de reabrir la lista vieja. */
 export const GREETING_RESET_AFTER_MS = 2 * 60 * 60 * 1000;
 
@@ -85,6 +119,7 @@ const OWN_COPY_SNIPPETS = [
   "cual categoria te late",
   "cual te encargo",
   "gracias por tu compra y por confiar en nosotros",
+  "seguimos con tu pedido",
 ];
 
 /** Copia de un texto que este bot manda. Vale en cualquier proceso, sin memoria. */

@@ -5,7 +5,7 @@ import { createOpenAIOrderAgentModel } from "@/lib/orderAgent/model";
 import { resolveAgentPending } from "@/lib/orderAgent/pending";
 import { buildOrderAgentSystem } from "@/lib/orderAgent/prompt";
 import { formatMissingProduct, renderAgentReply } from "@/lib/orderAgent/reply";
-import { clarificationFocus, clauseHeldInCart, conjunctionPhrases, contentTokens, filterAskedType, lineMatchesQuery, nounSetsAlign, orderClauses, presentationFromName, principalNoun, productClause, spokenMeasure, spokenPackageSize, uncoveredClauses } from "@/lib/orderAgent/match";
+import { clarificationFocus, clauseHeldInCart, conjunctionPhrases, contentTokens, filterAskedType, lineMatchesQuery, looksLikeProductAsk, nounSetsAlign, orderClauses, presentationFromName, principalNoun, productClause, spokenMeasure, spokenPackageSize, uncoveredClauses } from "@/lib/orderAgent/match";
 import { collapseFamilyLines, formatProductOptions, openClarifications, optionFitsQuery, productsForOptions, removeRequestedLines, upsertLine, validateToolCall, type AgentSearchHit } from "@/lib/orderAgent/validate";
 import type {
   AgentClarification,
@@ -1308,6 +1308,118 @@ export async function runOrderAgentTurn(input: OrderAgentTurnInput): Promise<Ord
   if (!input.pending && pending) {
     pending = dropCoveredQuestions(pending, cart, input.store.hasProductList === true);
     question = pending?.question ?? null;
+  }
+  const modelSilent = !trace.some((entry) => entry.ok);
+  const heardLines = orderClauses(input.message).filter((clause) => looksLikeProductAsk(clause));
+  if (
+    modelSilent
+    && input.cart.length === 0
+    && cart.length === 0
+    && !question
+    && !pending
+    && heardLines.length >= 2
+    && !messageIsNotAnOrder(input.message)
+    && !isCancelIntent(input.message)
+  ) {
+    const asks: AgentClarification[] = [];
+    const listed = input.store.hasProductList === true || input.store.catalogMode === "fixed";
+    for (const clause of heardLines) {
+      if (listed) {
+        const found = await find(clause);
+        const decision = decideClause(clause, found.length ? found : products, input.store);
+        if (decision.kind === "add") {
+          seq += 1;
+          if (input.store.hasProductList) {
+            const verdict = validateToolCall({
+              call: {
+                id: `fallback-${seq}`,
+                name: "set_cart_line",
+                arguments: { product_id: decision.product.id, qty: decision.qty, unit: decision.unit, variant: decision.variant },
+              },
+              store: input.store,
+              products,
+              cart,
+              pending,
+              nextLineId: `l${seq}`,
+              searches: [{ query: decision.clause, products: [decision.product] }],
+              customerMessage: input.message,
+            });
+            if (verdict.ok && verdict.line) {
+              cart = upsertLine(cart, verdict.line);
+              changed = true;
+              continue;
+            }
+          } else {
+            cart = upsertLine(cart, lineFromDecision(`l${seq}`, decision));
+            changed = true;
+            continue;
+          }
+        }
+        if (decision.kind === "ask" && decision.products.length) {
+          const fit = input.store.hasProductList === true;
+          const options = productsForOptions(decision.query, decision.products, fit);
+          const shown = options.length ? options : decision.products.slice(0, 5);
+          asks.push({
+            question: decision.marinade
+              ? `❓ *¿${shown[0]?.name.replace(/\s+marinad[oa]s?\b/i, "").trim() || clause} marinada o normal?*\n\n_Responde marinada o normal. Si no, corrige o escribe cancelar._`
+              : formatProductOptions(decision.query, shown, false, fit),
+            candidateIds: shown.map((product) => product.id),
+            qty: decision.qty,
+            unit: decision.unit,
+            axis: decision.marinade ? "marinade" : null,
+            query: decision.clause,
+          });
+          continue;
+        }
+        if (decision.kind === "missing") {
+          const note = formatMissingProduct(decision.label, true);
+          if (note) {
+            asks.push({ question: note, candidateIds: [], qty: null, unit: null, axis: null, query: decision.clause });
+          }
+        }
+        continue;
+      }
+      if (input.store.category !== "abarrotes") continue;
+      seq += 1;
+      const verdict = validateToolCall({
+        call: { id: `fallback-${seq}`, name: "set_cart_line", arguments: { free_text: clause, qty: 1, unit: "pz" } },
+        store: input.store,
+        products,
+        cart,
+        pending,
+        nextLineId: `l${seq}`,
+        searches,
+        customerMessage: input.message,
+      });
+      if (verdict.ok && verdict.line) {
+        cart = upsertLine(cart, verdict.line);
+        changed = true;
+        continue;
+      }
+      const prepared = prepareQuoteItems([], clause);
+      const detail = quoteQuestionForItems(prepared);
+      if (detail) {
+        asks.push({
+          question: detail,
+          candidateIds: [],
+          qty: typeof prepared[0]?.cantidad === "number" ? prepared[0].cantidad : null,
+          unit: null,
+          axis: null,
+          query: prepared[0]?.nombre_producto || clause,
+        });
+      }
+    }
+    if (asks.length && !question) {
+      const [first, ...rest] = asks;
+      question = first.question;
+      pending = { ...first, queue: rest };
+      finished = false;
+    } else if (cart.length === 0 && !question) {
+      const lines = heardLines.map((line, index) => `${index + 1}. *${line}*`).join("\n");
+      question = `🛒 *Vi estos productos:*\n\n${lines}\n\n_Responde sí si están bien, o dime cuál cambio._`;
+      pending = { question, candidateIds: [], qty: null, unit: null, axis: null, query: heardLines[0] ?? null };
+      finished = false;
+    }
   }
   if (stalled && !question && !composedReply) {
     question = "No me quedó claro. Dime un producto, con marca o tamaño.";

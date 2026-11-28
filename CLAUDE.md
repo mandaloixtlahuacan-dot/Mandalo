@@ -84,7 +84,7 @@ Sistema de delivery automatizado por WhatsApp para **Ixtlahuacán del Río**. Un
 - `cantidad`
 - `disponible`
 
-**Retención:** solo se conservan pedidos activos. Al llegar a `entregado` o `cancelado`, el registro se elimina (no se guarda historial).
+**Retención:** solo se conservan pedidos activos en `pedidos`. Al llegar a `entregado` o `cancelado`, la fila viva se elimina. Desde noviembre 2026, antes de borrarla se copia el pedido, sus tiendas, sus productos, el estado final y el motivo a `pedidos_historial` (`supabase/migrations/20261128_pedidos_historial.sql`). Si esa tabla todavía no existe, el cierre borra como antes. Si existe y la copia falla, la fila viva se queda.
 
 **Notas de implementación (Fase 2 de la migración, agosto 2026):** columnas/tablas que no pide esta sección pero que se agregaron por necesidad operativa real, detectada al reescribir el código sobre el esquema definitivo:
 - `pedidos.metadata_json` (jsonb): guarda detalle operativo del ciclo de vida del repartidor (intentos de asignación, deadlines de confirmación, timestamps de recogida/entrega) que no tiene sentido aplanar en columnas fijas — es el mismo patrón que ya usan otras tablas del esquema (Bloque 7). Desde agosto 2026 también guarda los deadlines/recordatorios de los tres timeouts unificados de 10 min (Sección 8).

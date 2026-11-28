@@ -66,6 +66,14 @@ export type PedidoSnapshot = {
     direccionPorConfirmar?: boolean;
   };
   raw?: JsonObject;
+  /** Paso del embudo. Se sella al guardar el snapshot. */
+  step?: string | null;
+  stepAt?: string | null;
+  reprompts?: number | null;
+  /** Cuándo se mandó el único recordatorio de «¿seguimos?». */
+  nudgedAt?: string | null;
+  /** Último movimiento del cliente. El recordatorio no lo mueve. */
+  lastCustomerAt?: string | null;
 };
 
 export type PedidoV2Record = {
