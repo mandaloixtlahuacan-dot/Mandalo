@@ -16,12 +16,18 @@ import { formatNameQtyLine, joinBlocks } from "@/lib/messageStyle";
 import { dispatchItemAlreadyShowsQty } from "@/lib/services/captureEngine";
 import { createStateTransitionService } from "@/lib/services/stateTransitionService";
 import { orderTimeoutFieldNames, type OrderTimeoutKind } from "@/lib/services/orderTimeouts";
+import { isCancelIntent } from "@/lib/messages";
+import { checkMandaloSchedule, checkTiendaSchedule } from "@/lib/services/businessHours";
 import {
   buildingIdleMs,
+  buildingNudgeEnabled,
+  BUILDING_NUDGE_AFTER_MS,
+  BUILDING_NUDGE_TEXT,
   BUILDING_ORDER_STATES,
   INACTIVE_AFTER_MS,
   priceConfirmTimeoutApplies,
   shouldCancelBuildingForInactivity,
+  shouldSendBuildingNudge,
 } from "@/lib/reliability";
 import { processAdminOutboxBatch } from "@/lib/adminOutboxWorker";
 import type { OrderState } from "@/lib/orderStateMachine";
@@ -302,9 +308,66 @@ export type OrderTimeoutWorkerRunSummary = {
   remindersSent: number;
   cancelled: number;
   inactiveCancelled: number;
+  buildingNudges: number;
   outboxClaimed: number;
   failed: number;
 };
+
+function plainMetadata(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return value as Record<string, unknown>;
+}
+
+function snapshotOf(metadata: Record<string, unknown>): Record<string, unknown> {
+  return plainMetadata(metadata.capture_snapshot);
+}
+
+async function customerChat(phone: string): Promise<Array<{ texto: string; estado: string }>> {
+  const telefono = String(phone ?? "").trim();
+  if (!telefono) return [];
+  const supabase = getSupabaseAdmin();
+  const { data, error } = await supabase.from("clientes").select("metadata_json").eq("telefono", telefono).maybeSingle();
+  if (error) throw error;
+  const metadata = plainMetadata((data as { metadata_json?: unknown } | null)?.metadata_json);
+  const history = Array.isArray(metadata.chat_history) ? metadata.chat_history : [];
+  return history
+    .map((item) => {
+      const row = plainMetadata(item);
+      return { texto: String(row.texto ?? ""), estado: String(row.estado ?? "") };
+    })
+    .filter((item) => item.texto);
+}
+
+async function reserveBuildingNudge(pedidoId: number, nowIso: string): Promise<boolean> {
+  const supabase = getSupabaseAdmin();
+  const { data: current, error: readError } = await supabase
+    .from("pedidos")
+    .select("id, estado, metadata_json, updated_at")
+    .eq("id", pedidoId)
+    .maybeSingle();
+  if (readError) throw readError;
+  if (!current) return false;
+  if (String((current as { estado?: unknown }).estado ?? "") !== "seleccion_productos") return false;
+  const metadata = plainMetadata((current as { metadata_json?: unknown }).metadata_json);
+  const snapshot = snapshotOf(metadata);
+  if (typeof snapshot.nudgedAt === "string" && snapshot.nudgedAt) return false;
+  if (typeof snapshot.lastCustomerAt !== "string") {
+    const updatedAt = (current as { updated_at?: unknown }).updated_at;
+    if (updatedAt != null) snapshot.lastCustomerAt = String(updatedAt);
+  }
+  snapshot.nudgedAt = nowIso;
+  metadata.capture_snapshot = snapshot;
+  const { data, error } = await supabase
+    .from("pedidos")
+    .update({ metadata_json: metadata })
+    .eq("id", pedidoId)
+    .eq("estado", "seleccion_productos")
+    .is("metadata_json->capture_snapshot->>nudgedAt", null)
+    .select("id")
+    .maybeSingle();
+  if (error) throw error;
+  return Boolean(data && (data as { id?: unknown }).id != null);
+}
 
 export function createOrderTimeoutWorker() {
   const transitionService = createStateTransitionService();
@@ -394,9 +457,11 @@ export function createOrderTimeoutWorker() {
     const cutoff = new Date(nowMs - INACTIVE_AFTER_MS).toISOString();
     const { data, error } = await supabase
       .from("pedidos")
-      .select("id, estado, updated_at, created_at, cliente_telefono")
+      .select("id, estado, updated_at, created_at, cliente_telefono, metadata_json")
       .in("estado", [...BUILDING_ORDER_STATES])
-      .or(`updated_at.lte.${cutoff},and(updated_at.is.null,created_at.lte.${cutoff})`)
+      .or(
+        `updated_at.lte.${cutoff},and(updated_at.is.null,created_at.lte.${cutoff}),metadata_json->capture_snapshot->>lastCustomerAt.lte.${cutoff}`,
+      )
       .limit(limit);
     if (error) throw error;
 
@@ -405,7 +470,7 @@ export function createOrderTimeoutWorker() {
       try {
         const { data: fresh, error: readError } = await supabase
           .from("pedidos")
-          .select("id, estado, updated_at, created_at, cliente_telefono")
+          .select("id, estado, updated_at, created_at, cliente_telefono, metadata_json")
           .eq("id", pedidoId)
           .maybeSingle();
         if (readError) throw readError;
@@ -413,8 +478,11 @@ export function createOrderTimeoutWorker() {
         const estado = String((fresh as { estado?: unknown }).estado ?? "");
         const updatedAt = (fresh as { updated_at?: unknown }).updated_at == null ? null : String((fresh as { updated_at?: unknown }).updated_at);
         const createdAt = (fresh as { created_at?: unknown }).created_at == null ? null : String((fresh as { created_at?: unknown }).created_at);
+        const freshMeta = plainMetadata((fresh as { metadata_json?: unknown }).metadata_json);
+        const lastCustomerAt = snapshotOf(freshMeta).lastCustomerAt;
+        const activityAt = typeof lastCustomerAt === "string" ? lastCustomerAt : updatedAt ?? createdAt;
         const phone = String((fresh as { cliente_telefono?: unknown }).cliente_telefono ?? "");
-        if (!shouldCancelBuildingForInactivity(estado, buildingIdleMs(updatedAt ?? createdAt, Date.now()))) continue;
+        if (!shouldCancelBuildingForInactivity(estado, buildingIdleMs(activityAt, nowMs))) continue;
         const cancelled = await cancelPedidoInactivo({
           pedidoId,
           fromState: estado as PedidoFullRecord["estado"],
@@ -424,6 +492,87 @@ export function createOrderTimeoutWorker() {
       } catch (e: unknown) {
         summary.failed += 1;
         console.error("[orderTimeoutWorker] fallo al cancelar pedido inactivo", {
+          pedidoId,
+          message: errorMessage(e),
+        });
+      }
+    }
+  }
+
+  async function processBuildingNudges(nowMs: number, limit: number, summary: OrderTimeoutWorkerRunSummary): Promise<void> {
+    if (!buildingNudgeEnabled()) return;
+    const supabase = getSupabaseAdmin();
+    const now = new Date(nowMs);
+    const nowIso = now.toISOString();
+    const cutoff = new Date(nowMs - BUILDING_NUDGE_AFTER_MS).toISOString();
+    const mandaloOpen = checkMandaloSchedule(now).withinSchedule;
+    const { data, error } = await supabase
+      .from("pedidos")
+      .select("id")
+      .eq("estado", "seleccion_productos")
+      .or(`updated_at.lte.${cutoff},metadata_json->capture_snapshot->>lastCustomerAt.lte.${cutoff}`)
+      .limit(limit);
+    if (error) throw error;
+
+    for (const row of data ?? []) {
+      const pedidoId = Number((row as { id?: unknown }).id);
+      try {
+        const { data: fresh, error: readError } = await supabase
+          .from("pedidos")
+          .select("id, estado, updated_at, cliente_telefono, metadata_json")
+          .eq("id", pedidoId)
+          .maybeSingle();
+        if (readError) throw readError;
+        if (!fresh) continue;
+        const estado = String((fresh as { estado?: unknown }).estado ?? "");
+        const metadata = plainMetadata((fresh as { metadata_json?: unknown }).metadata_json);
+        const snapshot = snapshotOf(metadata);
+        const nudgedAt = typeof snapshot.nudgedAt === "string" ? snapshot.nudgedAt : null;
+        const updatedAt = (fresh as { updated_at?: unknown }).updated_at == null ? null : String((fresh as { updated_at?: unknown }).updated_at);
+        const activityAt = typeof snapshot.lastCustomerAt === "string" ? snapshot.lastCustomerAt : updatedAt;
+        const phone = String((fresh as { cliente_telefono?: unknown }).cliente_telefono ?? "");
+        const chat = await customerChat(phone);
+        const lastBot = [...chat].reverse().find((item) => item.estado === "bot")?.texto ?? "";
+        const customerSaidStop = chat.some((item) => item.estado === "cliente" && isCancelIntent(item.texto));
+        const full = await getPedidoById(pedidoId);
+        const storeOpen = full?.tienda
+          ? checkTiendaSchedule({
+              horaApertura: full.tienda.horaApertura,
+              horaCierre: full.tienda.horaCierre,
+              diasCerrado: full.tienda.diasCerrado,
+              horarioPorDia: full.tienda.horarioPorDia,
+              now,
+            }).withinSchedule
+          : null;
+        if (
+          !shouldSendBuildingNudge({
+            enabled: true,
+            estado,
+            idleMs: buildingIdleMs(activityAt, nowMs),
+            nudgedAt,
+            withinMandaloHours: mandaloOpen,
+            storeOpen,
+            lastBotText: lastBot,
+            customerSaidStop,
+          })
+        ) {
+          continue;
+        }
+        const reserved = await reserveBuildingNudge(pedidoId, nowIso);
+        if (!reserved) continue;
+        await outboxRepository.enqueueOutboundMessage({
+          pedidoId,
+          tipoMensaje: "notificacion_cliente",
+          destinatarioTipo: "cliente",
+          destinatarioId: null,
+          telefonoDestino: ensureMxWhatsappIntl(phone),
+          payload: { body: BUILDING_NUDGE_TEXT },
+          idempotencyKey: `pedido:${pedidoId}:building_nudge:v1`,
+        });
+        summary.buildingNudges += 1;
+      } catch (e: unknown) {
+        summary.failed += 1;
+        console.error("[orderTimeoutWorker] fallo al reservar el recordatorio", {
           pedidoId,
           message: errorMessage(e),
         });
@@ -442,13 +591,15 @@ export function createOrderTimeoutWorker() {
   }
 
   return {
-    async run(params?: { limit?: number }): Promise<OrderTimeoutWorkerRunSummary> {
+    async run(params?: { limit?: number; nowMs?: number }): Promise<OrderTimeoutWorkerRunSummary> {
       const limit = params?.limit ?? 25;
-      const nowIso = new Date().toISOString();
+      const nowMs = params?.nowMs ?? Date.now();
+      const nowIso = new Date(nowMs).toISOString();
       const summary: OrderTimeoutWorkerRunSummary = {
         remindersSent: 0,
         cancelled: 0,
         inactiveCancelled: 0,
+        buildingNudges: 0,
         outboxClaimed: 0,
         failed: 0,
       };
@@ -458,7 +609,8 @@ export function createOrderTimeoutWorker() {
         await processExpirations(config, nowIso, limit, summary);
       }
 
-      await processInactiveBuilding(Date.now(), limit, summary);
+      await processBuildingNudges(nowMs, limit, summary);
+      await processInactiveBuilding(nowMs, limit, summary);
       await retryOutbox(summary);
 
       return summary;

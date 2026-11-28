@@ -287,6 +287,40 @@ function optionQuery(query: string): string {
   return cleanProductAsk(query) || foldAgent(query);
 }
 
+/** Pregunta del modelo. No es la búsqueda del cliente y no se guarda en agentQuery. */
+export function questionShaped(text: string): boolean {
+  const raw = String(text ?? "");
+  if (/[?¿]/.test(raw)) return true;
+  const folded = foldAgent(raw);
+  if (!folded) return false;
+  if (/^(?:de\s+)?(?:que|cual|cuales)\b/.test(folded)) return true;
+  if (/\b(?:quieres|prefieres)\b/.test(folded) && /\b(?:tipo|tamano|marca|sabor|presentacion)\b/.test(folded)) return true;
+  return false;
+}
+
+function productQueryForAsk(params: {
+  query: string | null;
+  text: string;
+  searches: AgentSearchHit[];
+  ids: number[];
+  customerMessage?: string;
+}): string | null {
+  if (params.query && !questionShaped(params.query)) return params.query;
+  const ranked = params.searches
+    .map((hit) => ({
+      query: hit.query,
+      cover: hit.products.filter((product) => params.ids.includes(product.id)).length,
+    }))
+    .filter((hit) => hit.cover > 0 && Boolean(hit.query) && !questionShaped(hit.query))
+    .sort((left, right) => right.cover - left.cover);
+  if (ranked[0]?.query) return ranked[0].query;
+  const message = String(params.customerMessage ?? "");
+  if (!message || questionShaped(message)) return null;
+  const named = clauseNaming(message, [message]);
+  if (named && !questionShaped(named)) return named;
+  return null;
+}
+
 function optionTitle(query: string, fallback: string): string {
   const cleaned = optionQuery(query);
   const tokens = contentTokens(cleaned).filter((token) => token !== "carton" && token !== "cartones").slice(0, 4);
@@ -297,6 +331,7 @@ function optionTitle(query: string, fallback: string): string {
 
 /** Cada opción tiene que traer el sustantivo. Shampoo no se contesta con Huggies. */
 export function optionFitsQuery(query: string, product: AgentProduct): boolean {
+  if (questionShaped(query)) return true;
   const focus = optionQuery(query);
   if (!focus) return true;
   if (isVagueListaQuery(focus) || isVagueListaQuery(query)) return true;
@@ -330,8 +365,10 @@ export function productsForOptions(query: string, products: AgentProduct[], fitN
 
 export function formatProductOptions(query: string, products: AgentProduct[], invite = false, lista = false): string {
   const rows = products.slice(0, 5);
-  const title = lista || /[?¿]/.test(query) ? optionTitle(query, rows[0]?.name || "este") : query.trim() || rows[0]?.name || "este";
+  const titled = questionShaped(query) ? rows[0]?.name || "esto" : query;
+  const title = lista || /[?¿]/.test(titled) ? optionTitle(titled, rows[0]?.name || "este") : titled.trim() || rows[0]?.name || "este";
   if (lista && rows.length === 0) {
+    if (questionShaped(query)) return `😔 *No encontré eso en la lista.*\n\n${LISTA_OPTION_FOOTER}`;
     return `😔 *No encontré ${title}.*\n\n${LISTA_OPTION_FOOTER}`;
   }
   const lines = rows.map((product, index) => {
@@ -402,8 +439,13 @@ function clarificationOf(
   axis: PendingAxis,
   lista = false,
 ): AgentClarification {
-  const sliced = productsForOptions(query, filterAskedType(query, products), lista);
-  const titleQuery = optionQuery(query) || query;
+  const asked = questionShaped(query);
+  let sliced = asked
+    ? productsForOptions("", products, false)
+    : productsForOptions(query, filterAskedType(query, products), lista);
+  if (!sliced.length && asked && products.length) sliced = products.slice(0, 5);
+  const titleQuery = asked ? sliced[0]?.name || products[0]?.name || "esto" : optionQuery(query) || query;
+  const storedQuery = asked ? null : query;
   if (lista && sliced.length === 0) {
     return {
       question: formatProductOptions(titleQuery, [], false, true),
@@ -411,7 +453,7 @@ function clarificationOf(
       qty,
       unit,
       axis: null,
-      query,
+      query: storedQuery,
     };
   }
   const brands = new Set(sliced.map((product) => foldAgent(product.brand ?? "")).filter(Boolean));
@@ -422,7 +464,7 @@ function clarificationOf(
     qty,
     unit,
     axis: marinade ? "marinade" : axis ?? (brands.size > 1 ? "brand" : sliced.length > 1 ? "size" : null),
-    query,
+    query: storedQuery,
   };
 }
 
@@ -722,15 +764,38 @@ export function validateToolCall(params: {
       if (!rows.length) {
         return { ok: false, error: "Esas opciones no están en la lista. No preguntes sin productos reales." };
       }
-      const head = clarificationOf(query ?? text, rows, qty, askedUnit, axis, true);
+      const productQuery = productQueryForAsk({
+        query,
+        text,
+        searches,
+        ids,
+        customerMessage: params.customerMessage,
+      });
+      const head = clarificationOf(productQuery ?? (questionShaped(text) ? "" : text), rows, qty, askedUnit, axis, true);
       text = head.question;
       ids = head.candidateIds;
       axis = head.axis;
-      query = head.query ?? query;
+      query = head.query ?? productQuery;
+      if (!ids.length && rows.length) {
+        const shown = rows.slice(0, 5);
+        const title = productQuery || shown[0]?.name || "esto";
+        text = formatProductOptions(title, shown, false, true);
+        ids = shown.map((row) => row.id);
+        query = productQuery;
+      }
+    }
+    if (query && questionShaped(query)) {
+      query = productQueryForAsk({
+        query: null,
+        text,
+        searches,
+        ids,
+        customerMessage: params.customerMessage,
+      });
     }
     if (!query && params.customerMessage) {
-      const named = clauseNaming(params.customerMessage, [text, query ?? ""]);
-      if (named) query = named;
+      const named = clauseNaming(params.customerMessage, [text]);
+      if (named && !questionShaped(named)) query = named;
     }
     return {
       ok: true,

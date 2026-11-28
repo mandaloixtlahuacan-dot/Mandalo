@@ -566,8 +566,31 @@ export function isNewOrderIntent(text: string): boolean {
 // el resto de este archivo.
 // «candela» y «cansela» son dedos de cancela. «canela» es un producto cuando
 // el resto del mensaje lo dice claro (canela en polvo, quiero canela).
+const LOOSE_CANCEL_TARGETS = ["cancelar", "cancela", "cancelo", "cancele", "canselar", "cansela", "canselo", "candela", "candelar"];
+
+function editDistance(left: string, right: string): number {
+  const prev = Array.from({ length: right.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= left.length; i += 1) {
+    let diagonal = prev[0];
+    prev[0] = i;
+    for (let j = 1; j <= right.length; j += 1) {
+      const next = prev[j];
+      const cost = left[i - 1] === right[j - 1] ? 0 : 1;
+      prev[j] = Math.min(prev[j] + 1, prev[j - 1] + 1, diagonal + cost);
+      diagonal = next;
+    }
+  }
+  return prev[right.length];
+}
+
 function looseCancelWord(word: string): boolean {
-  return word === "cansela" || word === "cansel" || word === "canselar" || word === "canselo" || word === "candela" || word === "candelar";
+  if (word === "canela" || word === "canelas") return false;
+  if (LOOSE_CANCEL_TARGETS.includes(word)) return true;
+  if (!word.startsWith("ca") || word.length < 6 || word.length > 9) return false;
+  if (!/(?:ncel|nsel|msel|ndel)/.test(word)) return false;
+  return LOOSE_CANCEL_TARGETS.some(
+    (target) => Math.abs(target.length - word.length) <= 1 && editDistance(word, target) <= 1,
+  );
 }
 
 function looseCancelCommand(text: string): boolean {
