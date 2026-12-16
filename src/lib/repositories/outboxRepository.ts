@@ -237,20 +237,37 @@ export async function enqueueAdminNotification(params: {
   pedidoId: number | null;
   tipo: string;
   contenido: string;
-}): Promise<void> {
-  const adminPhone = await getAdminPhone();
-  if (!adminPhone) {
+  destinatarioTipo?: "admin" | "repartidor" | "negocio" | "cliente";
+  destinatarioId?: number | null;
+  destinatarioTelefono?: string | null;
+  idempotencyKey?: string;
+}): Promise<boolean> {
+  const telefono = String(params.destinatarioTelefono ?? "").trim() || (await getAdminPhone());
+  if (!telefono) {
     console.warn("[outboxRepository] no hay teléfono de admin configurado (ni BD ni MANDALO_ADMIN_PHONE); no se encola notificación.");
-    return;
+    return false;
   }
 
   const supabase = getSupabaseAdmin();
-  const idempotencyKey = `admin:${params.tipo}:pedido:${params.pedidoId}:${Date.now()}`;
+  const idempotencyKey = params.idempotencyKey ?? `admin:${params.tipo}:pedido:${params.pedidoId}:${Date.now()}`;
+  if (params.idempotencyKey) {
+    const existing = await supabase.from("admin_notificaciones").select("id").eq("idempotency_key", idempotencyKey).maybeSingle();
+    if (existing.error) {
+      console.error("[outboxRepository] enqueueAdminNotification failed", {
+        pedidoId: params.pedidoId,
+        tipo: params.tipo,
+        message: existing.error.message,
+      });
+      return false;
+    }
+    if (existing.data?.id != null) return true;
+  }
   const { error } = await supabase.from("admin_notificaciones").insert({
     pedido_id: params.pedidoId,
     tipo: params.tipo,
-    destinatario_tipo: "admin",
-    destinatario_telefono: adminPhone,
+    destinatario_tipo: params.destinatarioTipo ?? "admin",
+    destinatario_id: params.destinatarioId ?? null,
+    destinatario_telefono: telefono,
     contenido: params.contenido,
     estado_envio: "pendiente",
     intentos: 0,
@@ -265,5 +282,7 @@ export async function enqueueAdminNotification(params: {
       tipo: params.tipo,
       message: error.message,
     });
+    return false;
   }
+  return true;
 }

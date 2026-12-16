@@ -84,6 +84,61 @@ export function formatHour12(raw: string): string {
   return `${hour12}${minuteText}${meridiem}`;
 }
 
+const MESES = [
+  "enero",
+  "febrero",
+  "marzo",
+  "abril",
+  "mayo",
+  "junio",
+  "julio",
+  "agosto",
+  "septiembre",
+  "octubre",
+  "noviembre",
+  "diciembre",
+];
+
+function mexicoParts(date: Date): Intl.DateTimeFormatPart[] {
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: MANDALO_TIMEZONE,
+    day: "numeric",
+    month: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  }).formatToParts(date);
+}
+
+function partOf(parts: Intl.DateTimeFormatPart[], type: Intl.DateTimeFormatPartTypes): string {
+  return parts.find((part) => part.type === type)?.value ?? "";
+}
+
+/** Hora de México sin punto final, para pegarla en una frase que ya lleva punto. */
+export function formatMexicoClock(date: Date): string {
+  const parts = mexicoParts(date);
+  const hour = partOf(parts, "hour");
+  const minute = partOf(parts, "minute");
+  const period = partOf(parts, "dayPeriod").toLowerCase().replace(/[^apm]/g, "");
+  const suffix = period.startsWith("p") ? "p.m" : "a.m";
+  return `${hour}:${minute} ${suffix}`;
+}
+
+/** Fecha y hora que ve el admin. Nunca el ISO de UTC. */
+export function formatMexicoDateTime(value: string | Date): string {
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value ?? "").trim();
+  const parts = mexicoParts(date);
+  const day = partOf(parts, "day");
+  const monthIndex = Number(partOf(parts, "month")) - 1;
+  const month = MESES[monthIndex] ?? partOf(parts, "month");
+  const hour = partOf(parts, "hour");
+  const minute = partOf(parts, "minute");
+  const period = partOf(parts, "dayPeriod").toLowerCase().replace(/[^apm]/g, "");
+  const suffix = period.startsWith("p") ? "p.m." : "a.m.";
+  return `${day} de ${month}, ${hour}:${minute} ${suffix}`;
+}
+
 export function parseDiasCerrado(value: unknown): number[] {
   if (!Array.isArray(value)) return [];
   return value.map((d) => Number(d)).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6);

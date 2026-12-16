@@ -17,6 +17,7 @@ import {
   marinadeUnresolved,
   messageSelectsProduct,
   optionsLookDifferent,
+  namedRemovalTarget,
   orderClauses,
   presentationFromName,
   catalogAsk,
@@ -588,7 +589,7 @@ function lineMentioned(message: string, line: AgentLine): boolean {
 }
 
 function removalVerb(message: string): boolean {
-  return /\b(quita|quitame|quiteme|quite|quitar|quitamelo|quitamela|quitalo|quitala|saca|sacame|sacalo|sacala|sin el|sin la|ya no|no pedi|no quiero|borra|elimina)\b/.test(foldAgent(message));
+  return /\b(quita(?:r|le|me|melo|mela|lo|la)?|quiteme|saca(?:me|lo|la)?|sacame|borra(?:r|me|lo|la)?|elimina(?:r|me|lo|la)?|sin el|sin la|ya no|no pedi|no quiero)\b/.test(foldAgent(message));
 }
 
 function removalTokenHits(line: AgentLine, token: string): boolean {
@@ -599,7 +600,8 @@ function removalTokenHits(line: AgentLine, token: string): boolean {
 }
 
 function linesForRemoval(clause: string, cart: AgentLine[]): AgentLine[] {
-  const tokens = contentTokens(clause).filter((token) => token.length >= 3);
+  const phrase = namedRemovalTarget(clause) ?? clause;
+  const tokens = contentTokens(phrase).filter((token) => token.length >= 3 && !/^(?:quita|quitar|quitale|quitame|mejor|quiero)$/.test(token));
   if (!tokens.length) return [];
   const hits = cart.filter((line) => tokens.every((token) => removalTokenHits(line, token)));
   const loose = hits.length ? hits : cart.filter((line) => tokens.some((token) => token.length >= 4 && removalTokenHits(line, token)));
@@ -611,8 +613,8 @@ function linesForRemoval(clause: string, cart: AgentLine[]): AgentLine[] {
 
 /** Quita lo que el cliente nombró. Si hay varias coincidencias, no borra: pregunta cuál. */
 export function removeRequestedLines(message: string, cart: AgentLine[]): { cart: AgentLine[]; ambiguous: AgentLine[] } | null {
-  if (!removalVerb(message)) return null;
-  const clauses = orderClauses(message).filter((clause) => contentTokens(clause).length > 0);
+  if (!namedRemovalTarget(message)) return null;
+  const clauses = [namedRemovalTarget(message) ?? message];
   const targets = clauses.length ? clauses : [message];
   const removeIds = new Set<string>();
   const ambiguous: AgentLine[] = [];
@@ -625,6 +627,7 @@ export function removeRequestedLines(message: string, cart: AgentLine[]): { cart
       }
     }
   }
+  if (!removeIds.size && !ambiguous.length) return null;
   return {
     cart: cart.filter((line) => !removeIds.has(line.lineId)),
     ambiguous,
@@ -861,6 +864,7 @@ export function validateToolCall(params: {
   let parsedPresentation: string | null = null;
   let parsedVariant: string | null = variantText;
   let parsedNote: string | null = noteText;
+  let freeTextMeasured = false;
   if (freeText && store.category === "abarrotes") {
     const parsed = parseGroceryFreeText(freeText);
     const clarified = clarifyShortType(parsed.name, cart);
@@ -872,11 +876,28 @@ export function validateToolCall(params: {
     const prior = cart.find(
       (item) => item.productId == null && sameGroceryLine(item, { name: parsedName ?? "", freeText: parsedName }),
     );
-    if (parsed.qty != null) qty = parsed.qty;
-    else if (prior) qty = prior.qty;
-    if (parsed.unit) unit = parsed.unit;
-    else if (prior && parsed.qty == null) unit = prior.unit;
+    if (parsed.qty != null) {
+      qty = parsed.qty;
+      freeTextMeasured = true;
+    } else if (prior) qty = prior.qty;
+    if (parsed.unit) {
+      unit = parsed.unit;
+      freeTextMeasured = true;
+    } else if (prior && parsed.qty == null) unit = prior.unit;
+    if (parsed.pack) freeTextMeasured = true;
     freeText = parsedName || freeText;
+  }
+
+  const spokenCustomer = !freeTextMeasured && params.customerMessage
+    ? spokenCustomerLine(params.customerMessage, parsedName || freeText || "")
+    : null;
+  if (spokenCustomer?.pack) {
+    parsedPresentation = spokenCustomer.pack;
+    unit = "pz";
+    if (spokenCustomer.qty != null) qty = spokenCustomer.qty;
+  } else if (spokenCustomer?.qty != null && (qty == null || !Number.isFinite(qty))) {
+    qty = spokenCustomer.qty;
+    if (spokenCustomer.unit) unit = spokenCustomer.unit;
   }
 
   if (!unit) return { ok: false, error: "La unidad tiene que ser pz, kg, pesos, g o l (litros)." };
@@ -894,6 +915,14 @@ export function validateToolCall(params: {
     const product = products.find((item) => item.id === productId);
     if (!product || !product.available) {
       return { ok: false, error: `El producto ${productId} no está en esta tienda.` };
+    }
+    if (!freeTextMeasured && params.customerMessage) {
+      const spoken = spokenCustomerLine(params.customerMessage, product.name);
+      if (spoken?.pack) {
+        parsedPresentation = spoken.pack;
+        unit = "pz";
+        if (spoken.qty != null) qty = spoken.qty;
+      }
     }
     if (
       store.category === "abarrotes"
@@ -1013,12 +1042,12 @@ export function validateToolCall(params: {
       }
       return {
         ok: true,
-        line: lineFromProduct(params.nextLineId, product, qty, settledUnit, variant, parsedNote, lineReplace),
+        line: lineFromProduct(params.nextLineId, product, qty, settledUnit, variant, parsedNote, lineReplace, packPresentation(parsedPresentation)),
       };
     }
     return {
       ok: true,
-      line: lineFromProduct(params.nextLineId, product, qty, settledUnit, null, parsedNote, lineReplace),
+      line: lineFromProduct(params.nextLineId, product, qty, settledUnit, null, parsedNote, lineReplace, packPresentation(parsedPresentation)),
     };
   }
 
@@ -1097,6 +1126,21 @@ function nameWithVariant(name: string, variant: string | null): string {
   return `${base} ${variant}`;
 }
 
+function packPresentation(value: string | null): string | null {
+  return /^(?:cartera|docena|paquete|caja|bolsa|botella|lata|rollo|frasco)$/.test(foldAgent(value ?? "")) ? value : null;
+}
+
+function spokenCustomerLine(message: string, hint: string): { qty: number | null; unit: AgentUnit | null; pack: string | null } | null {
+  const hintToken = foldAgent(hint).split(" ").find((word) => word.length >= 4) ?? "";
+  if (!hintToken) return null;
+  const clauses = orderClauses(message);
+  const clause = clauses.find((part) => foldAgent(part).includes(hintToken)) ?? "";
+  if (!clause) return null;
+  const parsed = parseGroceryFreeText(clause);
+  if (parsed.qty == null && !parsed.pack && !parsed.unit) return null;
+  return { qty: parsed.qty, unit: parsed.unit, pack: parsed.pack };
+}
+
 function lineFromProduct(
   lineId: string,
   product: AgentProduct,
@@ -1105,6 +1149,7 @@ function lineFromProduct(
   variant: string | null,
   note: string | null,
   replaceId: string | null,
+  presentation: string | null = null,
 ): AgentLine {
   return {
     lineId: replaceId || lineId,
@@ -1117,7 +1162,7 @@ function lineFromProduct(
     note,
     unitPrice: product.price,
     brand: product.brand,
-    presentation: product.presentation,
+    presentation: presentation ?? product.presentation,
   };
 }
 

@@ -19,6 +19,7 @@ import {
   cleanProductAsk,
   looksLikeProductAsk,
   normalizedAsk,
+  stripRequestLead,
   packInName,
   sharesProductType,
   suggestCatalogQuery,
@@ -303,8 +304,12 @@ function lineQty(clause: string, product: AgentProduct, store: AgentStore): { qt
   if (grams != null && (store.category === "carniceria" || product.unit === "kg")) {
     return { qty: grams, unit: "g" };
   }
+  const groceryFirst = parseGroceryFreeText(stripRequestLead(clause));
+  if (groceryFirst.pack && groceryFirst.qty != null && groceryFirst.qty > 0) {
+    return { qty: groceryFirst.qty, unit: "pz" };
+  }
   const spoken = spokenMeasure(clause, product.name) ?? spokenMeasure(clause, "");
-  const grocery = spoken ? null : parseGroceryFreeText(clause);
+  const grocery = spoken ? null : groceryFirst;
   const qty = spoken?.qty ?? grocery?.qty ?? null;
   const unit = spoken?.unit ?? grocery?.unit ?? null;
   const packageSize = spokenPackageSize(clause);
@@ -320,12 +325,14 @@ function lineQty(clause: string, product: AgentProduct, store: AgentStore): { qt
 }
 
 function labelOf(clause: string): string {
+  const stripped = stripRequestLead(clause);
   const text = cleanProductAsk(
-    normalizedAsk(clause).replace(/^(?:latas?|latitas?|cajitas?|cajas?|paquetes?|paquetitos?|bolsas?|bolsitas?|piezas?|botellas?)\s+de\s+/, ""),
+    normalizedAsk(stripped)
+      .replace(/^(?:kilos?|kg|litros?|gramos?|carteras?|docenas?|paquetes?|piezas?)\s+(?:de\s+)?/, "")
+      .replace(/^(?:latas?|latitas?|cajitas?|cajas?|paquetes?|paquetitos?|bolsas?|bolsitas?|piezas?|botellas?|carteras?)\s+de\s+/, ""),
   );
-  const name = text || clauseTokens(clause).slice(0, 4).join(" ");
-  if (wantsKilo(clause) && name) return `${name} por kilo`;
-  return name || cleanProductAsk(clause) || cleanClause(clause);
+  if (!looksLikeProductAsk(text)) return "";
+  return text;
 }
 
 /** Si no parece producto, no se dice «no contamos con». Si hay un término cercano, se ofrece. */
@@ -818,7 +825,8 @@ function unsizedNamedLine(clause: string, product: AgentProduct): boolean {
 }
 
 export function decideClause(clause: string, pool: AgentProduct[], store: AgentStore): ClauseDecision {
-  const text = cleanClause(clause);
+  const stored = cleanClause(clause);
+  const text = stored.replace(/\bt[ií]a\s+roj[ao]\b/gi, " ").replace(/\s+/g, " ").trim() || stored;
   const exact = exactNameDecision(text, pool, store);
   if (exact) return exact;
   const tokens = clauseTokens(text);
@@ -1015,7 +1023,7 @@ export function decideClause(clause: string, pool: AgentProduct[], store: AgentS
       return { kind: "ask", clause: text, query: text, products: [product], qty: countIn(text), unit: "pz", marinade: false };
     }
     const qty = lineQty(text, product, store);
-    return { kind: "add", clause: text, product, qty: qty.qty, unit: qty.unit, variant: drink };
+    return { kind: "add", clause: stored, product, qty: qty.qty, unit: qty.unit, variant: drink };
   }
 
   const measure = lineQty(text, hits[0], store);
@@ -1049,7 +1057,7 @@ export function messageIsNotAnOrder(message: string): boolean {
   if (/\b(ninguno|ninguna|ningunos|ningunas)\b/.test(text)) return true;
   if (/^(?:seguimos|sigue|continua|continuemos|es todo|nada mas)$/.test(text)) return true;
   if (isCancelIntent(message)) return true;
-  if (/\b(quita|quitame|quiteme|quite|quitar|saca|sacame|sacalo|sacala|borra|elimina|cancela|ya no|no lo quiero)\b/.test(text)) return true;
+  if (/\b(quita|quitame|quiteme|quitale|quite|quitar|saca|sacame|sacalo|sacala|borra|elimina|cancela|ya no|no lo quiero)\b/.test(text)) return true;
   if (/^(?:borrar todo|reiniciar)$/.test(text)) return true;
   return false;
 }
@@ -1135,6 +1143,7 @@ export function dropInventedLines(prior: AgentLine[], cart: AgentLine[], decisio
 
 export function lineFromDecision(lineId: string, decision: ClauseAdd): AgentLine {
   const variant = decision.variant;
+  const grocery = parseGroceryFreeText(stripRequestLead(decision.clause));
   return {
     lineId,
     productId: decision.product.id,
@@ -1145,7 +1154,7 @@ export function lineFromDecision(lineId: string, decision: ClauseAdd): AgentLine
     variant,
     note: asideNote(decision.clause),
     unitPrice: decision.product.price,
-    brand: decision.product.brand,
-    presentation: decision.product.presentation,
+    brand: decision.product.brand ?? grocery.brand,
+    presentation: grocery.pack ?? decision.product.presentation,
   };
 }

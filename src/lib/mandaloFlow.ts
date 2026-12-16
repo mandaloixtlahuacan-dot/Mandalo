@@ -147,6 +147,7 @@ import {
   summaryCorrectionKind,
   withCategoryMenu,
 } from "@/lib/orderSession";
+import { relayInProgressCustomerNote } from "@/lib/customerNote";
 import { routeCustomerFlow, storeWelcomeMatchesMenu, type CustomerFlowPhase, type CustomerMedia, type FlowAction, type FlowDecision } from "@/lib/flowRouter";
 import type { PedidoFullRecord } from "@/lib/repositories/pedidoRepositoryV2";
 import type { PedidoV2Record } from "@/lib/services/captureEngine";
@@ -2982,6 +2983,7 @@ async function steerCustomerFlow(params: {
     locationHasCoords: media === "location" ? Boolean(params.ubicacionCoords) : true,
     orderId: params.openPedido?.id ?? null,
     addressMisses: Number(snapshot?.flags?.intentosDireccion ?? 0) || 0,
+    orderEstado: params.openPedido?.estado ?? null,
   });
   if (decision.effect === "fallthrough") return { kind: "next", action: decision.action };
 
@@ -3053,6 +3055,15 @@ async function steerCustomerFlow(params: {
     };
   }
   await guardarMensajeChat({ telefono: params.telefono, texto: String(params.mensaje ?? ""), estado: "cliente" }).catch(() => {});
+  if (decision.relayNote && params.openPedido) {
+    await relayInProgressCustomerNote({
+      pedidoId: params.openPedido.id,
+      message: params.mensaje,
+      estado: params.openPedido.estado,
+    }).catch((e: unknown) => {
+      console.error("[mandalo] no se pudo pasar la nota del cliente", { message: getErrorMessage(e) });
+    });
+  }
   const menuStore = fixedMenuStore(decision, stores, outgoing);
   if (menuStore) {
     await sendCatalogMenu(params.telefono, menuStore, outgoing);

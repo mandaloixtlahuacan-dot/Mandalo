@@ -225,7 +225,7 @@ const pending = await registerAppUser(missingDb() as unknown as SupabaseClient, 
 });
 check("migracion", !pending.ok && pending.code === MIGRACION_PENDIENTE);
 
-check("app-guarda-52", parseAppPhone("3310184790") === "523310184790");
+check("app-guarda-521", parseAppPhone("3310184790") === "5213310184790" && parseAppPhone("523310184790") === "5213310184790");
 check("whatsapp-521", whatsappTo("523310184790") === "5213310184790" && whatsappTo("5213310184790") === "5213310184790" && whatsappTo("3310184790") === "5213310184790");
 check(
   "variantes-52-521",

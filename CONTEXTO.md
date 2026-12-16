@@ -8,10 +8,11 @@ Sistema de delivery por WhatsApp para Ixtlahuacán del Río. Un solo número ati
 
 ## Tarifa de envío y servicio
 
-Víctor lo cambió el 2026-10-15. Esta tarifa reemplaza el cargo de $25 vigente desde el 2026-10-05.
+Desde el 19 de octubre de 2026 el cliente paga el envío y el servicio por separado. El código cobra eso; esta nota tiene que decir lo mismo.
 
-- El cliente paga **$35** en total de envío y servicio.
-- De esos $35, **$35** son para el repartidor y **$0** son para Mándalo.
-- Al cliente ese cargo se muestra junto, en una sola línea de $35 de envío y servicio. En la base, `servicio_mandalo` (0) y `servicio_repartidor` (35) suman lo mismo.
+- **Envío:** $15, para el repartidor (`servicio_repartidor`).
+- **Servicio:** $10, para Mándalo (`servicio_mandalo`).
+- El total de ese cargo es $25, más los productos.
+- Al cliente se muestra en dos líneas: **🛵 *Envío: $15*** y debajo `servicio $10`, sin negritas ni emoji en la segunda.
 
 El pago del pedido es en efectivo y lo cobra el repartidor.

@@ -532,6 +532,8 @@ function pluralUnit(qty: number, unit: string): string {
   const plural: Record<string, string> = {
     frasco: "frascos",
     pieza: "piezas",
+    cartera: "carteras",
+    docena: "docenas",
     paquete: "paquetes",
     kilo: "kilos",
     gramo: "gramos",

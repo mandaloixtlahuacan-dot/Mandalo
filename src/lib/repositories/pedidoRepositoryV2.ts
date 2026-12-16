@@ -2,8 +2,9 @@ import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
 import { MANDALO_DELIVERY_FEE, MANDALO_SERVICE_FEE } from "@/lib/ordenes";
 import { archivoEsCancelacionPorTiempo, TIMEOUT_ARCHIVE_WINDOW_MS } from "@/lib/services/orderTimeouts";
 import { BUILDING_ORDER_STATES } from "@/lib/reliability";
+import { canonicalCustomerPhone } from "@/lib/app/phone";
 import { normalizePhone } from "@/lib/roles";
-import { resetChatHistory } from "@/lib/messages";
+import { customerRecordKeys, historyFromMetadata, mergeChatHistories, resetChatHistory } from "@/lib/messages";
 import { parseDiasCerrado } from "@/lib/services/businessHours";
 import type { OrderState } from "@/lib/orderStateMachine";
 import { stampCaptureSnapshot } from "@/lib/captureFunnel";
@@ -50,7 +51,7 @@ function mapPedidoRow(row: UnknownRow): PedidoV2Record {
 
 async function ensureClienteByPhone(phone: string, customerName?: string | null): Promise<string> {
   const supabase = getSupabaseAdmin();
-  const telefono = normalizePhone(phone);
+  const telefono = canonicalCustomerPhone(phone);
   if (!telefono) throw new Error("Teléfono de cliente inválido.");
 
   const payload: Record<string, unknown> = { telefono };
@@ -880,10 +881,12 @@ async function archiveConversation(params: { pedidoId: number; customerPhone: st
 
   let chatHistory: unknown[] = [];
   if (telefono) {
-    const cliente = await supabase.from("clientes").select("metadata_json").eq("telefono", telefono).maybeSingle();
+    const keys = customerRecordKeys(telefono);
+    const cliente = await supabase.from("clientes").select("telefono, metadata_json").in("telefono", keys.length ? keys : [telefono]);
     if (cliente.error) throw cliente.error;
-    const metadata = toPlainObject(cliente.data?.metadata_json as Record<string, unknown> | null);
-    chatHistory = Array.isArray(metadata.chat_history) ? metadata.chat_history : [];
+    chatHistory = mergeChatHistories(
+      (cliente.data ?? []).map((row) => historyFromMetadata(toPlainObject((row as { metadata_json?: Record<string, unknown> }).metadata_json))),
+    );
   }
 
   const { error } = await supabase.from("conversaciones_archivo").insert({

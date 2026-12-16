@@ -99,6 +99,8 @@ export type FlowDecision = {
   addressUnconfirmed: boolean;
   /** Intentos fallidos que hay que guardar. null si este turno no los toca. */
   addressMisses: number | null;
+  /** El cliente escribió mientras el pedido ya iba. Hay que pasar la nota. */
+  relayNote: boolean;
 };
 
 export type FlowCartLine = { nombre_producto: string; cantidad: number };
@@ -121,6 +123,8 @@ export type FlowRouteInput = {
   orderId: number | null;
   /** Veces que la dirección no se entendió. Al segundo intento se guarda tal cual. */
   addressMisses?: number;
+  /** Estado real del pedido cuando ya salió de la captura. */
+  orderEstado?: string | null;
 };
 
 const ORDER_PHASES = new Set<OrderPhase>(["categoria", "tienda", "ejemplo", "pedido", "ubicacion", "resumen"]);
@@ -130,7 +134,7 @@ function asOrderPhase(phase: CustomerFlowPhase): OrderPhase {
 }
 
 function decision(
-  partial: Omit<FlowDecision, "text" | "rememberStoreId" | "clearStore" | "clearCart" | "addressText" | "latitude" | "longitude" | "addressUnconfirmed" | "addressMisses"> & Partial<FlowDecision>,
+  partial: Omit<FlowDecision, "text" | "rememberStoreId" | "clearStore" | "clearCart" | "addressText" | "latitude" | "longitude" | "addressUnconfirmed" | "addressMisses" | "relayNote"> & Partial<FlowDecision>,
 ): FlowDecision {
   return {
     text: "",
@@ -142,6 +146,7 @@ function decision(
     longitude: null,
     addressUnconfirmed: false,
     addressMisses: null,
+    relayNote: false,
     ...partial,
   };
 }
@@ -316,21 +321,8 @@ function repromptText(input: FlowRouteInput): { phase: CustomerFlowPhase; nicheI
   if (phase === "entregado") {
     return { phase: "categoria", nicheId: null, text: `Ese pedido ya se entregó.\n\n${buildGreeting()}` };
   }
-  if (phase === "esperando_tienda") {
-    const id = input.orderId ? `*Pedido #${input.orderId}*\n\n` : "";
-    return {
-      phase,
-      nicheId,
-      text: `🧾 ${id}Sigue con la tienda. Te aviso en cuanto haya precio o se pueda mandar.\n\nSi quieres otro, escribe *pedido nuevo*.`,
-    };
-  }
-  if (phase === "esperando_repartidor") {
-    const id = input.orderId ? `*Pedido #${input.orderId}*\n\n` : "";
-    return {
-      phase,
-      nicheId,
-      text: `🧾 ${id}Ese pedido ya va. No lo puedo cambiar desde aquí.\n\nSi pasa algo, lo veo con el equipo.`,
-    };
+  if (phase === "esperando_tienda" || phase === "esperando_repartidor") {
+    return { phase, nicheId, text: liveOrderText(input) };
   }
   if (phase === "precio" || phase === "resumen") {
     const id = input.orderId ? `*Pedido #${input.orderId}*\n\n` : "";
@@ -379,16 +371,87 @@ function withReprompt(input: FlowRouteInput, lead: string, action: FlowAction): 
   let text = lead ? `${lead}\n\n${again.text}` : again.text;
   const previous = String(input.lastBotText ?? "").trim();
   if (previous && text.trim() === previous) {
-    const heard = String(input.message ?? "").replace(/\s+/g, " ").trim().slice(0, 80);
-    const note = heard ? `No entendí «${heard}».` : "No te entendí.";
-    text = `${note}\n\n${again.text}`;
+    if (isGuidedStart(input.message)) {
+      text = `¡Claro! Seguimos por aquí. 😊\n\n${again.text}`;
+    } else {
+      const heard = String(input.message ?? "").replace(/\s+/g, " ").trim().slice(0, 80);
+      const note = heard ? `No entendí «${heard}».` : "No te entendí.";
+      text = `${note}\n\n${again.text}`;
+    }
   }
+  const inProgress = input.phase === "esperando_tienda" || input.phase === "esperando_repartidor";
   return decision({
     effect: "handled",
     action,
     phase: again.phase,
     nicheId: again.nicheId,
     text,
+    relayNote: inProgress && !isBareAck(input.message),
+  });
+}
+
+function isBareAck(message: string): boolean {
+  const text = whole(message);
+  return /^(hola+|hey|buenas|buenos dias|buen dia|gracias|grax|ok|okey|va|sale|si|no|nel|simon)$/.test(text);
+}
+
+function isGuidedStart(message: string): boolean {
+  const text = whole(message);
+  if (!text || text.length > 90) return false;
+  if (isGreetingOnly(message)) return true;
+  const rest = text
+    .replace(/^(hola+|hey|buenas(?: tardes| noches| dias)?|buenos dias|buen dia|que onda|quiubo|kiubo|epa|que tal|oye|disculpa|perdon)\s+/, "")
+    .replace(/^(por favor|porfa)\s+/, "")
+    .trim();
+  const start = /^(quiero pedir|quiero hacer un pedido|puedo hacer un pedido|puedo pedir|hacer un pedido|un mandado|se me antoja(?: algo)?|me haces un pedido|me armas un pedido|quiero un mandado)$/;
+  return start.test(text) || start.test(rest);
+}
+
+export function liveOrderText(input: Pick<FlowRouteInput, "phase" | "orderId" | "orderEstado">): string {
+  const id = input.orderId ? `*Pedido #${input.orderId}*\n\n` : "";
+  if (input.phase === "esperando_tienda") {
+    return `🧾 ${id}Sigue con la tienda. Te aviso en cuanto me pasen el precio.\n\nSi me escribiste algo, se lo paso al equipo.`;
+  }
+  const estado = String(input.orderEstado ?? "");
+  let body = "Tu pedido sigue en pie. Te aviso en cuanto haya un cambio.";
+  if (estado === "dispatch_repartidor_pendiente") body = "Sigo buscando quién te lo lleve. Te aviso en cuanto alguien lo tome.";
+  else if (estado === "repartidor_asignado") body = "Ya tiene repartidor. En un momento pasa por la tienda.";
+  else if (estado === "recogiendo") body = "El repartidor ya lo está recogiendo.";
+  else if (estado === "en_camino_cliente") body = "Ya va en camino. 🛵";
+  return `🧾 ${id}${body}\n\nSi me escribiste algo, se lo paso al repartidor y al equipo.`;
+}
+
+function friendlyGuide(input: FlowRouteInput): FlowDecision {
+  if (input.phase === "tienda") {
+    const nicheId = nicheOf(input.store, input.nicheId, input.lastBotText);
+    const niche = nicheId ? nicheById(nicheId) : null;
+    const list = niche ? formatNicheStoreList(niche, input.stores) : buildGreeting();
+    return decision({
+      effect: "handled",
+      action: "greeting",
+      phase: niche ? "tienda" : "categoria",
+      nicheId: niche ? nicheId : null,
+      text: `¡Claro! Dime el número o el nombre de la tienda y te lo armo. 😊\n\n${list}`,
+    });
+  }
+  const delivered = input.phase === "entregado" ? "Ese pedido ya se entregó.\n\n" : "";
+  return decision({
+    effect: "handled",
+    action: "greeting",
+    phase: "categoria",
+    nicheId: null,
+    text: `${delivered}¡Claro! Con gusto te armo el pedido. 😊\n\n${buildGreeting()}`,
+  });
+}
+
+function liveOrderDecision(input: FlowRouteInput, action: FlowAction): FlowDecision {
+  return decision({
+    effect: "handled",
+    action,
+    phase: input.phase,
+    nicheId: input.nicheId,
+    text: liveOrderText(input),
+    relayNote: !isBareAck(input.message),
   });
 }
 
@@ -870,7 +933,13 @@ export function routeCustomerFlow(input: FlowRouteInput): FlowDecision {
     }
   }
 
-  if (isGreetingOnly(message) || isConversationModeMessage(message) || isOrderingSmallTalk(message)) {
+  if (isGreetingOnly(message) || isConversationModeMessage(message) || isOrderingSmallTalk(message) || isGuidedStart(message)) {
+    if (input.phase === "esperando_tienda" || input.phase === "esperando_repartidor") {
+      return liveOrderDecision(input, isBareAck(message) ? "greeting" : "tracking");
+    }
+    if (isGuidedStart(message) && (input.phase === "categoria" || input.phase === "tienda" || input.phase === "entregado")) {
+      return friendlyGuide(input);
+    }
     if (input.phase === "categoria" || input.phase === "entregado") {
       return decision({
         effect: "handled",
@@ -924,7 +993,7 @@ export function routeCustomerFlow(input: FlowRouteInput): FlowDecision {
   }
 
   if (input.phase === "esperando_tienda" || input.phase === "esperando_repartidor") {
-    return withReprompt(input, "", "tracking");
+    return liveOrderDecision(input, "tracking");
   }
 
   if (text.length > 280) {
