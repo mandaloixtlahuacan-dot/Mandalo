@@ -21,6 +21,10 @@ const WORD_QTY: Record<string, number> = {
 };
 
 const PACK_WORD: Record<string, string> = {
+  cartera: "cartera",
+  carteras: "cartera",
+  docena: "docena",
+  docenas: "docena",
   paquete: "paquete",
   paquetes: "paquete",
   bolsa: "bolsa",
@@ -57,6 +61,7 @@ const COUNT_WORD = new Set(["pieza", "piezas", "pz", "pza", "pzas", "pzs"]);
 const KNOWN_BRANDS: Array<[string, string]> = [
   ["santa clara", "Santa Clara"],
   ["tia rosa", "Tía Rosa"],
+  ["tia roja", "Tía Rosa"],
   ["don julio", "Don Julio"],
   ["coca cola", "Coca-Cola"],
   ["philadelphia", "Philadelphia"],
@@ -87,6 +92,8 @@ const PRODUCT_NOUNS = new Set([
   "jabon",
   "papel",
   "harina",
+  "huevo",
+  "huevos",
   "maiz",
   "entera",
   "enteras",
@@ -246,7 +253,8 @@ export function parseGroceryFreeText(raw: string): ParsedGrocery {
     )
     .replace(/\s+/g, " ")
     .trim();
-  const name = titleProduct(rest);
+  const titled = titleProduct(rest);
+  const name = foldAgent(titled) === "huevos" ? "Huevo" : titled;
   const variant = variantOf(name);
   const sized = variant === "chica" || variant === "grande" ? variant : null;
   return {

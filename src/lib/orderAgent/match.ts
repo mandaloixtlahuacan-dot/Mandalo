@@ -17,12 +17,15 @@ const STOP = new Set([
   "y", "e", "o", "con", "sin", "para", "por", "al", "en", "lo", "su", "que",
   "se", "me", "te", "es", "son", "orden", "kilo", "kilos", "litro", "litros",
   "gramo", "gramos", "pieza", "piezas", "caja", "cajas", "paquete", "paquetes",
+  "cartera", "carteras", "docena", "docenas",
   "paq", "botella", "botellas", "lata", "latas", "bolsa", "bolsas", "medio",
   "media", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho", "nueve",
   "diez", "quiero", "quisiera", "dame", "das", "deme", "traeme", "tambien", "despues", "luego",
   "cajita", "cajitas", "latita", "latitas", "bolsita", "bolsitas",
   "paquetito", "paquetitos", "botellita", "botellitas",
-  "perdon", "disculpa", "agrega", "agregame", "anota", "anotame", "porfa", "porfavor", "favor",
+  "perdon", "disculpa", "agrega", "agregas", "agregame", "agregale", "anota", "anotame", "anade", "anades", "anademe",
+  "ponme", "ponle", "manda", "mandas", "mandame", "mandale", "pideme", "pasame", "echame", "traeme", "deme",
+  "porfa", "porfavor", "favor",
   "entonces", "recia", "reciona", "solo", "esta", "mala", "mal", "mas", "muy", "bien", "the",
   "otro", "otra", "otros", "otras", "debes", "dejaste", "falta", "faltan", "refiero",
   "pedir", "pedido", "caro", "cara", "peso", "pesos",
@@ -686,8 +689,59 @@ function attachBrandToPrevious(parts: string[]): string[] {
   return out;
 }
 
+const REQUEST_LEAD =
+  /^(?:(?:hola|oye|disculpa|perd[oó]n)\s+)*(?:me\s+)?(?:agr[eé]gas|agr[eé]game|agr[eé]gale|agr[eé]ga|a[nñ]ades|a[nñ]ademe|a[nñ]ade|ponme|ponle|m[aá]ndas|m[aá]ndame|m[aá]ndale|m[aá]nda|quiero|quisiera|dame|deme|tr[aá]eme|p[ií]deme|p[aá]same|[eé]chame)\s+/i;
+
+/** «Me agregas…», «ponme», «mándame» y «quiero» no son el producto. */
+export function stripRequestLead(text: string): string {
+  let next = String(text ?? "").trim();
+  for (let i = 0; i < 4; i += 1) {
+    const stripped = next.replace(REQUEST_LEAD, "").trim();
+    if (!stripped || stripped === next) break;
+    next = stripped;
+  }
+  return next;
+}
+
+const BRAND_HINT = /\b(tia|rosa|roja|lala|alpura|bimbo|santa|clara|members|mark|zote|nutrioli|pepsi|coca|philadelphia|chelita|don|julio)\b/;
+const OWN_PRODUCT = new Set([
+  "leche", "leches", "pan", "huevo", "huevos", "arroz", "frijol", "frijoles", "coca", "cocas",
+  "refresco", "refrescos", "aceite", "jabon", "papel", "tortilla", "tortillas", "queso", "crema",
+  "agua", "aguas", "galleta", "galletas", "detergente", "cloro",
+]);
+
+function hasOwnProduct(part: string): boolean {
+  return foldAgent(part).split(" ").some((word) => OWN_PRODUCT.has(word));
+}
+
+/** «tortillas de harina, Tia roja»: la marca después de la coma se queda en el mismo producto. */
+function isTrailingBrand(part: string, previous: string): boolean {
+  const folded = foldAgent(stripRequestLead(part));
+  if (!folded || hasOwnProduct(folded)) return false;
+  const words = folded.split(" ").filter(Boolean);
+  if (!words.length || words.length > 3) return false;
+  if (words.some((word) => /^\d/.test(word) || /^(?:un|una|dos|tres|cuatro|cinco|kilo|kilos|paquete|paquetes|cartera|carteras)$/.test(word))) {
+    return false;
+  }
+  if (!hasOwnProduct(previous) && !/\b(tortilla|leche|agua|queso|huevo|refresco|jabon|papel)\b/.test(foldAgent(previous))) return false;
+  return BRAND_HINT.test(folded);
+}
+
+function attachTrailingBrand(parts: string[]): string[] {
+  const out: string[] = [];
+  for (const part of parts) {
+    const previous = out[out.length - 1] ?? "";
+    if (previous && isTrailingBrand(part, previous)) {
+      out[out.length - 1] = `${previous} ${stripRequestLead(part)}`.replace(/\s+/g, " ").trim();
+      continue;
+    }
+    out.push(part);
+  }
+  return out;
+}
+
 function finishClauses(parts: string[]): string[] {
-  return attachBrandToPrevious(glueBrandParts(parts));
+  return attachTrailingBrand(attachBrandToPrevious(glueBrandParts(parts)));
 }
 
 const QTY_PART = /^(?:(?:agrega|agregame|anade|anademe|pon|ponme|suma|tambien)\s+)*(?:un|una|uno|unos|unas|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|medio|media|\d+)$/;
@@ -792,9 +846,9 @@ export function clauseNaming(message: string, hints: string[]): string | null {
 }
 
 function splitOneLine(message: string): string[] {
-  const raw = String(message ?? "")
+  const raw = stripRequestLead(message)
     .split(CLAUSE_SPLIT)
-    .map((part) => part.trim())
+    .map((part) => stripRequestLead(part.trim()))
     .filter(Boolean);
   const parts = attachLooseQty(raw).filter((part) => contentTokens(part).length > 0);
   const merged: string[] = [];
@@ -810,7 +864,7 @@ function splitOneLine(message: string): string[] {
 
 /** Un renglón es un producto. «Dos.» suelto se pega al siguiente o se ignora. */
 export function orderClauses(message: string, phrases?: string[]): string[] {
-  const lines = normalizeBrandText(shieldConjunctions(rewriteMenuPhrases(normalizeVoice(message)), phrases)).split(/\n+/);
+  const lines = normalizeBrandText(shieldConjunctions(rewriteMenuPhrases(normalizeVoice(stripRequestLead(message))), phrases)).split(/\n+/);
   const clauses: string[] = [];
   let carry = "";
   for (const raw of lines) {
@@ -832,7 +886,7 @@ export function orderClauses(message: string, phrases?: string[]): string[] {
  * «Lirio Coco Y Almendras» es un producto, no coco y almendras.
  */
 export function listClauses(message: string, isExactLine: (line: string) => boolean, phrases?: string[]): string[] {
-  const lines = normalizeBrandText(shieldConjunctions(rewriteMenuPhrases(normalizeVoice(message)), phrases)).split(/\n+/);
+  const lines = normalizeBrandText(shieldConjunctions(rewriteMenuPhrases(normalizeVoice(stripRequestLead(message))), phrases)).split(/\n+/);
   const clauses: string[] = [];
   let carry = "";
   for (const raw of lines) {
@@ -860,7 +914,9 @@ export function normalizedAsk(clause: string): string {
 
 const ASK_FILLER = new Set([
   "tienes", "tiene", "tengo", "hay", "quiero", "quisiera", "quieres", "prefieres",
-  "dame", "deme", "das", "agrega", "agregame", "anade", "anademe", "otro", "otra",
+  "dame", "deme", "das", "agrega", "agregas", "agregame", "agregale", "anade", "anades", "anademe",
+  "ponme", "ponle", "manda", "mandas", "mandame", "mandale", "pideme", "pasame", "echame", "traeme",
+  "kilo", "kilos", "kg", "cartera", "carteras", "otro", "otra",
   "otros", "otras", "vendes", "vende", "me", "un", "una", "unos", "unas", "el", "la",
   "los", "las", "de", "del", "por", "favor", "porfa", "que", "cual", "cuales", "hola",
 ]);
@@ -886,6 +942,30 @@ export function looksLikeProductAsk(clause: string): boolean {
   const cleaned = cleanProductAsk(clause);
   if (!cleaned || NOT_A_PRODUCT.test(cleaned)) return false;
   return contentTokens(cleaned).some((token) => token.length >= 4);
+}
+
+const REMOVAL_VERB =
+  "quita(?:r|le|me|melo|mela|lo|la)?|quiteme|saca(?:me|lo|la)?|borra(?:r|me|lo|la)?|elimina(?:r|me|lo|la)?";
+
+/** Quita, quítale, ya no quiero X o sin X. No cuenta «leche sin lactosa» ni un nombre que solo contiene la palabra. */
+export function namedRemovalTarget(message: string): string | null {
+  const text = foldAgent(message);
+  const verb = text.match(new RegExp(`^(?:mejor\\s+|por favor\\s+)?(?:${REMOVAL_VERB})\\s+(.+)$`));
+  const ya = text.match(/^(?:ya no quiero|ya no)\s+(.+)$/);
+  const sin = text.match(/^sin\s+(?:el |la |los |las )?(?!lactosa\b|marinar\b|marinad|azucar\b|sal\b|chile\b)(.+)$/);
+  const raw = verb?.[1] ?? (ya && !/^(?:el pedido|mi pedido|un pedido|este pedido|ese pedido|nada|pedir)$/.test(ya[1] ?? "") ? ya[1] : null) ?? sin?.[1] ?? "";
+  const target = raw
+    .replace(/\b(el|la|los|las|un|una|al|por favor|porfa|gracias)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!target || /^(?:pedido|nada|lactosa|marinar)$/.test(target)) return null;
+  return target;
+}
+
+export function isRemovalCommand(message: string): boolean {
+  const text = foldAgent(message);
+  if (new RegExp(`\\b(?:${REMOVAL_VERB})\\b`).test(text)) return true;
+  return namedRemovalTarget(message) != null;
 }
 
 function askTokens(text: string): string[] {

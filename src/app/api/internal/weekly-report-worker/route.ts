@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getEnv } from "@/lib/env";
+import { serializeUnknownError } from "@/lib/serializeError";
 import { createWeeklyReportWorker } from "@/lib/services/weeklyReportWorker";
 
 // Igual que order-timeout-worker: corre por TIEMPO (una vez a la semana), no
@@ -35,7 +36,7 @@ async function handleWeeklyReportWorkerRequest(request: Request) {
     return NextResponse.json({ ok: true, result }, { status: 200 });
   } catch (e: unknown) {
     console.error("[weeklyReportWorker] unexpected route error", {
-      message: e instanceof Error ? e.message : String(e),
+      message: serializeUnknownError(e),
     });
     return NextResponse.json({ ok: false, error: "WEEKLY_REPORT_WORKER_FAILED" }, { status: 200 });
   }

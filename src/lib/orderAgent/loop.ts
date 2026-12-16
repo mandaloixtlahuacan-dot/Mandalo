@@ -5,7 +5,7 @@ import { createOpenAIOrderAgentModel } from "@/lib/orderAgent/model";
 import { resolveAgentPending } from "@/lib/orderAgent/pending";
 import { buildOrderAgentSystem } from "@/lib/orderAgent/prompt";
 import { formatMissingProduct, renderAgentReply } from "@/lib/orderAgent/reply";
-import { clarificationFocus, clauseHeldInCart, conjunctionPhrases, contentTokens, filterAskedType, lineMatchesQuery, looksLikeProductAsk, nounSetsAlign, orderClauses, presentationFromName, principalNoun, productClause, spokenMeasure, spokenPackageSize, uncoveredClauses } from "@/lib/orderAgent/match";
+import { clarificationFocus, clauseHeldInCart, conjunctionPhrases, contentTokens, filterAskedType, lineMatchesQuery, looksLikeProductAsk, namedRemovalTarget, nounSetsAlign, orderClauses, presentationFromName, principalNoun, productClause, spokenMeasure, spokenPackageSize, uncoveredClauses } from "@/lib/orderAgent/match";
 import { collapseFamilyLines, formatProductOptions, openClarifications, optionFitsQuery, productsForOptions, removeRequestedLines, upsertLine, validateToolCall, type AgentSearchHit } from "@/lib/orderAgent/validate";
 import type {
   AgentClarification,
@@ -222,7 +222,7 @@ function removalPick(message: string, question: string, cart: AgentLine[]): Agen
 }
 
 function dropsCurrentAsk(message: string): boolean {
-  return /^(?:quitar|quitalo|quitala|sacalo|sacala|no lo quiero|ya no lo quiero)$/.test(foldAgent(message));
+  return /^(?:quitar|quita|quitale|quitame|quiteme|quitalo|quitala|quitamelo|quitamela|sacalo|sacala|sacame|borralo|eliminalo|no lo quiero|ya no lo quiero)$/.test(foldAgent(message));
 }
 
 function namedRefusal(message: string): string | null {
@@ -516,6 +516,17 @@ export async function runOrderAgentTurn(input: OrderAgentTurnInput): Promise<Ord
         });
       }
     } else if (dropsCurrentAsk(input.message)) {
+      if (pending && removalQuestion(pending) && !pending.candidateIds.length) {
+        const next = pending.queue?.[0];
+        const pendingNext = next ? { ...next, queue: pending.queue?.slice(1) ?? [] } : null;
+        const shown = pendingNext ? questionsWithOptions(pendingNext, products, true) || pendingNext.question : null;
+        return finish({
+          cart,
+          pending: pendingNext,
+          reply: renderAgentReply({ store: input.store, cart, question: shown, aside: null }),
+          confirmedList: false,
+        });
+      }
       if (pending?.candidateIds.length) {
         const ids = new Set(pending.candidateIds);
         cart = cart.filter((line) => line.productId == null || !ids.has(line.productId));
@@ -577,7 +588,8 @@ export async function runOrderAgentTurn(input: OrderAgentTurnInput): Promise<Ord
     }
   }
 
-  if (/\b(quita|quitame|quiteme|quite|quitar|saca|sacame|sacalo|sacala|borra|elimina)\b/.test(foldAgent(input.message))) {
+  const namedRemoval = namedRemovalTarget(input.message);
+  if (namedRemoval) {
     const removed = removeRequestedLines(input.message, cart);
     if (removed) {
       cart = removed.cart;
@@ -611,6 +623,30 @@ export async function runOrderAgentTurn(input: OrderAgentTurnInput): Promise<Ord
         confirmedList: false,
       });
     }
+    if (pending && nounSetsAlign(namedRemoval, `${pending.query ?? ""} ${pending.question}`)) {
+      const next = pending.queue?.[0];
+      const pendingNext = next ? { ...next, queue: pending.queue?.slice(1) ?? [] } : null;
+      const shown = pendingNext
+        ? questionsWithOptions(pendingNext, products, input.store.hasProductList === true) || pendingNext.question
+        : null;
+      return finish({
+        cart,
+        pending: pendingNext,
+        reply: renderAgentReply({ store: input.store, cart, question: shown, aside: null }),
+        confirmedList: false,
+      });
+    }
+    return finish({
+      cart,
+      pending,
+      reply: renderAgentReply({
+        store: input.store,
+        cart,
+        question: pending ? questionsWithOptions(pending, products, input.store.hasProductList === true) || pending.question : null,
+        aside: "Eso no lo tengo anotado en el pedido.",
+      }),
+      confirmedList: false,
+    });
   }
 
   const rememberProducts = (found: AgentProduct[]): void => {

@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { UnsupportedMedia } from "@/lib/inboundMessage";
 import { normalizeCoverageCoords } from "@/lib/services/geo";
 import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
+import { canonicalCustomerPhone, phoneVariants } from "@/lib/app/phone";
 import { normalizePhone } from "@/lib/roles";
 
 const ORDER_PHASES = new Set(["categoria", "tienda", "ejemplo", "pedido", "ubicacion", "resumen"]);
@@ -73,18 +74,63 @@ export function parseIncomingWhatsAppMessage(payload: unknown): IncomingWhatsApp
 // pedido_mensajes que hacía dualWrite.ts.
 const CHAT_HISTORY_STORAGE_LIMIT = 30;
 
-async function getClienteMetadata(telefono: string): Promise<Record<string, unknown>> {
+type ClienteCopy = { telefono: string; metadata: Record<string, unknown> };
+
+export function customerRecordKeys(raw: string): string[] {
+  return phoneVariants(raw).filter((key) => key.length >= 10);
+}
+
+function asMetadata(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+export function historyFromMetadata(metadata: Record<string, unknown>): ChatHistoryItem[] {
+  return Array.isArray(metadata.chat_history) ? (metadata.chat_history as ChatHistoryItem[]) : [];
+}
+
+/** Une el chat de 52… y 521… sin repetir el mismo mensaje. */
+export function mergeChatHistories(groups: ChatHistoryItem[][]): ChatHistoryItem[] {
+  const sorted = groups.flat().sort((left, right) => String(left.created_at).localeCompare(String(right.created_at)));
+  const seen = new Set<string>();
+  const merged: ChatHistoryItem[] = [];
+  for (const item of sorted) {
+    const key = `${item.created_at}|${item.estado}|${item.texto}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(item);
+  }
+  return merged.slice(-CHAT_HISTORY_STORAGE_LIMIT);
+}
+
+async function loadClienteCopies(raw: string): Promise<ClienteCopy[]> {
+  const keys = customerRecordKeys(raw);
+  if (!keys.length) return [];
   const supabase = getSupabaseAdmin();
-  const { data, error } = await supabase
-    .from("clientes")
-    .select("metadata_json")
-    .eq("telefono", telefono)
-    .maybeSingle();
+  const { data, error } = await supabase.from("clientes").select("telefono, metadata_json").in("telefono", keys);
   if (error) throw error;
-  const metadata = data?.metadata_json;
-  return metadata && typeof metadata === "object" && !Array.isArray(metadata)
-    ? (metadata as Record<string, unknown>)
-    : {};
+  return (data ?? []).map((row) => {
+    const record = row as { telefono?: unknown; metadata_json?: unknown };
+    return { telefono: String(record.telefono ?? ""), metadata: asMetadata(record.metadata_json) };
+  });
+}
+
+function preferredCopy(copies: ClienteCopy[], canonical: string): ClienteCopy | null {
+  return (
+    copies.find((row) => row.telefono === canonical && row.metadata.order_phase) ??
+    copies.find((row) => row.metadata.order_phase) ??
+    copies.find((row) => row.telefono === canonical) ??
+    copies[0] ??
+    null
+  );
+}
+
+async function getClienteMetadata(telefono: string): Promise<Record<string, unknown>> {
+  const copies = await loadClienteCopies(telefono);
+  const canonical = canonicalCustomerPhone(telefono) || telefono;
+  const preferred = preferredCopy(copies, canonical);
+  const metadata = { ...(preferred?.metadata ?? {}) };
+  metadata.chat_history = mergeChatHistories(copies.map((row) => historyFromMetadata(row.metadata)));
+  return metadata;
 }
 
 export async function saveChatMessage(params: {
@@ -92,7 +138,7 @@ export async function saveChatMessage(params: {
   texto: string;
   estado: ChatMessageRole;
 }): Promise<void> {
-  const telefono = normalizePhone(String(params.telefono ?? ""));
+  const telefono = canonicalCustomerPhone(params.telefono);
   if (!telefono) return;
 
   const supabase = getSupabaseAdmin();
@@ -119,16 +165,16 @@ export async function saveChatMessage(params: {
 // completo". Se llama junto con la eliminación del pedido al llegar a un
 // estado terminal (ver pedidoRepositoryV2.finalizePedidoRetention).
 export async function resetChatHistory(telefono: string): Promise<void> {
-  const tel = normalizePhone(String(telefono ?? ""));
-  if (!tel) return;
-
+  const copies = await loadClienteCopies(telefono);
+  if (!copies.length) return;
   const supabase = getSupabaseAdmin();
-  const metadata = await getClienteMetadata(tel);
-  const { error } = await supabase
-    .from("clientes")
-    .update({ metadata_json: { ...metadata, chat_history: [], order_phase: "categoria", order_niche: null } })
-    .eq("telefono", tel);
-  if (error) throw error;
+  for (const row of copies) {
+    const { error } = await supabase
+      .from("clientes")
+      .update({ metadata_json: { ...row.metadata, chat_history: [], order_phase: "categoria", order_niche: null } })
+      .eq("telefono", row.telefono);
+    if (error) throw error;
+  }
 }
 
 export type OrderCursor = { phase: string | null; nicheId: string | null };
@@ -146,7 +192,7 @@ export async function readOrderCursor(telefono: string): Promise<OrderCursor> {
 }
 
 export async function writeOrderCursor(telefono: string, phase: string, nicheId: string | null): Promise<void> {
-  const tel = normalizePhone(String(telefono ?? ""));
+  const tel = canonicalCustomerPhone(telefono);
   if (!tel || !ORDER_PHASES.has(phase)) return;
   const supabase = getSupabaseAdmin();
   const metadata = await getClienteMetadata(tel);
@@ -159,7 +205,7 @@ export async function writeOrderCursor(telefono: string, phase: string, nicheId:
 
 /** Cancelación: el siguiente texto libre cae en el menú de categorías. */
 export async function resetCustomerToCategoryMenu(telefono: string, botText: string): Promise<void> {
-  const tel = normalizePhone(String(telefono ?? ""));
+  const tel = canonicalCustomerPhone(telefono);
   if (!tel) return;
   const supabase = getSupabaseAdmin();
   const metadata = await getClienteMetadata(tel);

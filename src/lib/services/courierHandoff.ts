@@ -12,7 +12,7 @@ import { formatNoCourierAdmin, formatNoCourierCustomer, formatNoCourierStore } f
 import { formatMoney, MANDALO_DELIVERY_FEE } from "@/lib/ordenes";
 import { formatNameQtyLine, joinBlocks } from "@/lib/messageStyle";
 import { dispatchItemAlreadyShowsQty } from "@/lib/services/captureEngine";
-import { mandaloNow } from "@/lib/services/businessHours";
+import { formatMexicoClock, mandaloNow } from "@/lib/services/businessHours";
 import { buildOrderTimeoutMetadata } from "@/lib/services/orderTimeouts";
 import { resolveMapsLink } from "@/lib/services/geo";
 import { saveChatMessage } from "@/lib/messages";
@@ -45,7 +45,7 @@ function formatItems(items: Array<{ nombreProducto: string; cantidad: number | n
 
 function formatEstimatedArrival(minutesToAdd = 20): string {
   const eta = new Date(Date.now() + minutesToAdd * 60 * 1000);
-  return eta.toLocaleTimeString("es-MX", { hour: "numeric", minute: "2-digit", hour12: true, timeZone: "America/Mexico_City" });
+  return formatMexicoClock(eta);
 }
 
 type CourierQueryRow = CourierScheduleRow & { id?: unknown; nombre?: unknown; telefono?: unknown };

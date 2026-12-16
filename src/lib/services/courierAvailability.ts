@@ -205,7 +205,7 @@ export function buildCustomerCourierCoordinatingMessage(params: {
     params.courierNames.length > 1 ? "Te aviso en cuanto un repartidor confirme." : "Te aviso en cuanto confirme.";
   return (
     `✅ *Pedido #${params.pedidoId} confirmado*\n\n` +
-    `Llegará aproximadamente a las ${params.etaText}.\n\n` +
+    `Llegará aproximadamente a las ${params.etaText.trim().replace(/\.+$/g, "")}.\n\n` +
     `🛵 Estamos coordinando tu entrega${named}.\n\n` +
     followup
   );

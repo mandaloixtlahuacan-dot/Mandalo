@@ -3,6 +3,7 @@ import { appendPedidoEvento, finalizePedidoRetention } from "@/lib/repositories/
 import { incrementMetric } from "@/lib/repositories/metricsRepository";
 import { enqueueAdminNotification } from "@/lib/repositories/outboxRepository";
 import { canTransition, type OrderState } from "@/lib/orderStateMachine";
+import { formatMexicoDateTime } from "@/lib/services/businessHours";
 import { buildOrderTimeoutMetadata } from "@/lib/services/orderTimeouts";
 import type { OutboxMessageType } from "@/lib/services/dispatchWorker";
 
@@ -542,7 +543,7 @@ export function createStateTransitionService() {
           contenido:
             `Pedido entregado\n\n` +
             `Total: $${current.total_cliente ?? 0}\n` +
-            `Hora: ${deliveredAt}\n` +
+            `Hora: ${formatMexicoDateTime(deliveredAt)}\n` +
             `Repartidor: ${params.courierName}`,
         });
       } catch (e: unknown) {

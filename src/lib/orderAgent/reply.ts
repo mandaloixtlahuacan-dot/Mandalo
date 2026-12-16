@@ -44,7 +44,7 @@ export function agentLineLabel(line: AgentLine): string {
   return `${qty} de ${name}`;
 }
 
-const PACK_UNITS = ["paquete", "bolsa", "caja", "botella", "lata", "rollo", "frasco"];
+const PACK_UNITS = ["cartera", "docena", "paquete", "bolsa", "caja", "botella", "lata", "rollo", "frasco"];
 
 function packOf(line: AgentLine): string | null {
   const presentation = foldAgent(line.presentation ?? "");

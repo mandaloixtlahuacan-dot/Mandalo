@@ -1,14 +1,19 @@
 import { ensureMxWhatsappIntl, normalizePhone } from "@/lib/roles";
 
 /**
- * Teléfono guardado de la app: 52 + 10 dígitos, o 521 + 10 si así llegó.
- * El envío a WhatsApp no usa este valor tal cual: `whatsappTo` lo pasa a 521.
+ * Identidad del cliente, igual en la app y en WhatsApp: 521 + 10 dígitos.
+ * Antes la app guardaba 52 + 10 y el chat de WhatsApp quedaba en otro renglón.
  */
-export function parseAppPhone(raw: string): string | null {
+export function canonicalCustomerPhone(raw: string): string {
   const digits = normalizePhone(raw);
-  if (digits.length === 10) return `52${digits}`;
-  if (digits.length === 12 && digits.startsWith("52")) return digits;
-  if (digits.length === 13 && digits.startsWith("521")) return digits;
+  if (!digits) return "";
+  const intl = ensureMxWhatsappIntl(digits);
+  return intl || digits;
+}
+
+export function parseAppPhone(raw: string): string | null {
+  const canonical = canonicalCustomerPhone(raw);
+  if (canonical.length === 13 && canonical.startsWith("521")) return canonical;
   return null;
 }
 

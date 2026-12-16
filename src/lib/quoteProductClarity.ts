@@ -736,10 +736,11 @@ const CATEGORIES: Category[] = [
     match: /\bhuevos?\b/,
     slots: ["tipo", "tamano"],
     typePhrase: (blob) => (/\brojo\b/.test(blob) ? "rojo" : /\bblanco\b/.test(blob) ? "blanco" : null),
-    sizePhrase: (blob) => (/\bdocena\b/.test(blob) ? "docena" : /\b(kilo|kilos|kg)\b/.test(blob) ? "kilo" : null),
+    sizePhrase: (blob) =>
+      /\bcarteras?\b/.test(blob) ? "cartera" : /\bdocenas?\b/.test(blob) ? "docena" : /\b(kilo|kilos|kg)\b/.test(blob) ? "kilo" : null,
     filled: (slot, blob, item) => {
       if (slot === "tipo") return /\b(rojo|blanco)\b/.test(blob);
-      return hasAmount(blob, item) || /\b(docena|kilo|kilos|kg|pieza|carton)\b/.test(blob);
+      return hasAmount(blob, item) || /\b(docenas?|carteras?|kilo|kilos|kg|pieza|carton)\b/.test(blob);
     },
     ask: (missing) => {
       if (missing.includes("tipo") && missing.includes("tamano")) {
@@ -1436,7 +1437,7 @@ function papelHigienicoIsModifier(category: Category, words: string[], wordIndex
 }
 
 const PURCHASE_UNIT =
-  "cajas?|paquetes?|sobres?|litros?|kilos?|kg|piezas?|bolsas?|botellas?|frascos?|latas?|rollos?|garrafones?|bidones?";
+  "carteras?|docenas?|cajas?|paquetes?|sobres?|litros?|kilos?|kg|piezas?|bolsas?|botellas?|frascos?|latas?|rollos?|garrafones?|bidones?";
 
 // "una caja de Sanitas" / "un litro de Pinol": la cantidad va adelante y el
 // nombre no tiene que estar en la lista de categorías. "sería 1 litro" no
@@ -1643,6 +1644,10 @@ function purchaseQtyUnit(blob: string): { cantidad: number; unidad: string } | n
     ),
   );
   const singular: Record<string, string> = {
+    carteras: "cartera",
+    cartera: "cartera",
+    docenas: "docena",
+    docena: "docena",
     cajas: "caja",
     paquetes: "paquete",
     sobres: "sobre",
