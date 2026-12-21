@@ -319,7 +319,7 @@ function repromptText(input: FlowRouteInput): { phase: CustomerFlowPhase; nicheI
   const phase = input.phase;
   const nicheId = nicheOf(input.store, input.nicheId, input.lastBotText);
   if (phase === "entregado") {
-    return { phase: "categoria", nicheId: null, text: `Ese pedido ya se entregó.\n\n${buildGreeting()}` };
+    return { phase: "categoria", nicheId: null, text: `Ese pedido ya se entregó.\n\n${buildGreeting(new Date(), input.stores)}` };
   }
   if (phase === "esperando_tienda" || phase === "esperando_repartidor") {
     return { phase, nicheId, text: liveOrderText(input) };
@@ -354,7 +354,9 @@ function repromptText(input: FlowRouteInput): { phase: CustomerFlowPhase; nicheI
   }
   if (phase === "tienda" && nicheId) {
     const niche = nicheById(nicheId);
-    if (niche) return { phase: "tienda", nicheId, text: formatNicheStoreList(niche, input.stores) };
+    if (niche && storesInNiche(input.stores, niche.id).length > 0) {
+      return { phase: "tienda", nicheId, text: formatNicheStoreList(niche, input.stores) };
+    }
   }
   const asked = reaskForPhase({
     phase: asOrderPhase(phase),
@@ -425,14 +427,15 @@ function friendlyGuide(input: FlowRouteInput): FlowDecision {
   if (input.phase === "tienda") {
     const nicheId = nicheOf(input.store, input.nicheId, input.lastBotText);
     const niche = nicheId ? nicheById(nicheId) : null;
-    const list = niche ? formatNicheStoreList(niche, input.stores) : buildGreeting();
-    return decision({
-      effect: "handled",
-      action: "greeting",
-      phase: niche ? "tienda" : "categoria",
-      nicheId: niche ? nicheId : null,
-      text: `¡Claro! Dime el número o el nombre de la tienda y te lo armo. 😊\n\n${list}`,
-    });
+    if (niche && storesInNiche(input.stores, niche.id).length > 0) {
+      return decision({
+        effect: "handled",
+        action: "greeting",
+        phase: "tienda",
+        nicheId,
+        text: `¡Claro! Dime el número o el nombre de la tienda y te lo armo. 😊\n\n${formatNicheStoreList(niche, input.stores)}`,
+      });
+    }
   }
   const delivered = input.phase === "entregado" ? "Ese pedido ya se entregó.\n\n" : "";
   return decision({
@@ -440,7 +443,7 @@ function friendlyGuide(input: FlowRouteInput): FlowDecision {
     action: "greeting",
     phase: "categoria",
     nicheId: null,
-    text: `${delivered}¡Claro! Con gusto te armo el pedido. 😊\n\n${buildGreeting()}`,
+    text: `${delivered}¡Claro! Con gusto te armo el pedido. 😊\n\n${buildGreeting(new Date(), input.stores)}`,
   });
 }
 
@@ -657,20 +660,21 @@ function readDelivery(input: FlowRouteInput): FlowDecision | null {
 
 function showNiche(input: FlowRouteInput, nicheId: string, release: boolean): FlowDecision {
   const niche = nicheById(nicheId);
-  const text = niche
-    ? renderCustomerTurn(
-        { type: "show_niche", nicheId, releaseHeldStore: release },
-        input.stores,
-        input.lastBotText,
-      )?.kind === "text"
-      ? (renderCustomerTurn({ type: "show_niche", nicheId, releaseHeldStore: release }, input.stores, input.lastBotText) as { text: string }).text
-      : formatNicheStoreList(niche, input.stores)
-    : buildGreeting();
+  const open = Boolean(niche && storesInNiche(input.stores, niche.id).length > 0);
+  const rendered = niche
+    ? renderCustomerTurn({ type: "show_niche", nicheId, releaseHeldStore: release }, input.stores, input.lastBotText)
+    : null;
+  const text =
+    rendered?.kind === "text" || rendered?.kind === "menu"
+      ? rendered.text
+      : niche
+        ? formatNicheStoreList(niche, input.stores)
+        : buildGreeting(new Date(), input.stores);
   return decision({
     effect: "handled",
     action: "show_niche",
-    phase: "tienda",
-    nicheId,
+    phase: open ? "tienda" : "categoria",
+    nicheId: open ? nicheId : null,
     text,
     clearStore: release,
     clearCart: release && input.items.length > 0,
@@ -741,7 +745,7 @@ export function routeCustomerFlow(input: FlowRouteInput): FlowDecision {
         action: "cancel",
         phase: "categoria",
         nicheId: null,
-        text: `✅ *Listo, cancelé tu pedido.*\n\nCuando quieras hacer uno nuevo, aquí estoy.\n\n${buildGreeting()}`,
+        text: `✅ *Listo, cancelé tu pedido.*\n\nCuando quieras hacer uno nuevo, aquí estoy.\n\n${buildGreeting(new Date(), input.stores)}`,
         clearStore: true,
         clearCart: true,
       });
@@ -777,8 +781,8 @@ export function routeCustomerFlow(input: FlowRouteInput): FlowDecision {
   if (isNewOrderIntent(message) || text === "menu principal") {
     if (pastFree) return confirmCancel(input);
     const lead = isNewOrderIntent(message)
-      ? `✅ *Pedido anterior cancelado.*\n\n${buildGreeting()}`
-      : `✅ *Pedido anterior cancelado.*\n\n${buildGreeting()}`;
+      ? `✅ *Pedido anterior cancelado.*\n\n${buildGreeting(new Date(), input.stores)}`
+      : `✅ *Pedido anterior cancelado.*\n\n${buildGreeting(new Date(), input.stores)}`;
     return decision({
       effect: "handled",
       action: "restart",
@@ -866,7 +870,7 @@ export function routeCustomerFlow(input: FlowRouteInput): FlowDecision {
   const number = bareNumber(message);
   if (number != null) {
     if (input.phase === "categoria" || (input.phase === "entregado" && !input.store)) {
-      const niche = matchNicheChoice(String(number));
+      const niche = matchNicheChoice(String(number), { stores: input.stores, lastBotText: input.lastBotText });
       if (niche) return showNiche({ ...input, store: null, items: [] }, niche.id, false);
       return withReprompt(input, "Ese número no está en la lista.", "reprompt");
     }
@@ -946,7 +950,7 @@ export function routeCustomerFlow(input: FlowRouteInput): FlowDecision {
         action: "greeting",
         phase: "categoria",
         nicheId: null,
-        text: input.phase === "entregado" ? `Ese pedido ya se entregó.\n\n${buildGreeting()}` : buildGreeting(),
+        text: input.phase === "entregado" ? `Ese pedido ya se entregó.\n\n${buildGreeting(new Date(), input.stores)}` : buildGreeting(new Date(), input.stores),
       });
     }
     return withReprompt(input, "", "greeting");
@@ -1023,7 +1027,7 @@ function showCurrentMenu(input: FlowRouteInput): FlowDecision {
     action: "greeting",
     phase: "categoria",
     nicheId: null,
-    text: buildGreeting(),
+    text: buildGreeting(new Date(), input.stores),
   });
 }
 
@@ -1037,7 +1041,7 @@ function stepBack(input: FlowRouteInput): FlowDecision {
       action: "back",
       phase: "categoria",
       nicheId: null,
-      text: buildGreeting(),
+      text: buildGreeting(new Date(), input.stores),
       clearStore: input.phase === "tienda",
     });
   }
@@ -1049,7 +1053,7 @@ function stepBack(input: FlowRouteInput): FlowDecision {
       action: "back",
       phase: "categoria",
       nicheId: null,
-      text: buildGreeting(),
+      text: buildGreeting(new Date(), input.stores),
       clearStore: true,
     });
   }

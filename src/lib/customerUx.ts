@@ -27,6 +27,8 @@ export type StoreNiche = {
   id: StoreNicheId;
   /** Texto que ve el cliente en el filtro. */
   label: string;
+  /** Nombre corto del menú numerado (1. Abarrotes). */
+  menuLabel: string;
   /**
    * Frases cortas con las que elige este nicho. No incluyas palabras sueltas
    * que también sean productos ("papas", "agua").
@@ -43,6 +45,7 @@ export const CUSTOMER_STORE_NICHES: StoreNiche[] = [
   {
     id: "abarrotes",
     label: "Tiendas de abarrotes",
+    menuLabel: "Abarrotes",
     choicePhrases: [
       "tiendas de abarrotes",
       "tienda de abarrotes",
@@ -63,6 +66,7 @@ export const CUSTOMER_STORE_NICHES: StoreNiche[] = [
   {
     id: "restaurantes",
     label: "Restaurantes",
+    menuLabel: "Restaurantes",
     choicePhrases: ["restaurantes", "restaurante", "comida preparada", "antojo de comida", "para comer"],
     categoriaAliases: [
       "comida preparada",
@@ -78,6 +82,7 @@ export const CUSTOMER_STORE_NICHES: StoreNiche[] = [
   {
     id: "carnicerias",
     label: "Carnicerías",
+    menuLabel: "Carnicerías",
     choicePhrases: ["carnicerias", "carniceria", "de la carniceria", "la carniceria"],
     categoriaAliases: ["carnicerias", "carniceria", "carnes"],
   },
@@ -280,21 +285,72 @@ export function customerCopySplitsFee(text: string): boolean {
   return oldService && oldDelivery;
 }
 
-const GREETING_BODY = `👋 *¡Hola! Soy Mándalo, tu mandadero en Ixtlahuacán del Río.*
+const GREETING_INTRO = `👋 *¡Hola! Soy Mándalo, tu mandadero en Ixtlahuacán del Río.*
 
-Con gusto pido en la tienda, el restaurante o la carnicería que me digas y te lo llevo a la puerta.
+Con gusto pido en la tienda, el restaurante o la carnicería que me digas y te lo llevo a la puerta.`;
 
-*¿De dónde quieres?*
+/** Tienda ya filtrada por `activa`. Solo hace falta la categoría para el menú. */
+export type NicheSource = { categoria?: string | null };
 
-1. *Abarrotes*
+/**
+ * Nichos con al menos una tienda en la lista.
+ * Sin lista (undefined o null) se ofrecen todos: así siguen las pruebas y
+ * cualquier aviso que todavía no pudo leer `tiendas`.
+ */
+export function nichesOffered(stores?: readonly NicheSource[] | null): StoreNiche[] {
+  if (stores == null) return CUSTOMER_STORE_NICHES.slice();
+  const ids = new Set<string>();
+  for (const store of stores) {
+    const id = nicheIdForCategoria(store.categoria);
+    if (id) ids.add(id);
+  }
+  return CUSTOMER_STORE_NICHES.filter((niche) => ids.has(niche.id));
+}
 
-2. *Restaurantes*
+function numberedNicheLines(niches: readonly StoreNiche[]): string {
+  return niches.map((niche, index) => `${index + 1}. *${niche.menuLabel}*`).join("\n\n");
+}
 
-3. *Carnicerías*`;
-
-export function buildGreeting(now = new Date()): string {
+export function buildGreeting(now = new Date(), stores?: readonly NicheSource[] | null): string {
   void now;
-  return GREETING_BODY;
+  const niches = nichesOffered(stores);
+  if (!niches.length) {
+    return `👋 *¡Hola! Soy Mándalo, tu mandadero en Ixtlahuacán del Río.*\n\nAhorita no tengo tiendas activas. En cuanto se prenda alguna, escríbeme y te la ofrezco.`;
+  }
+  return `${GREETING_INTRO}\n\n*¿De dónde quieres?*\n\n${numberedNicheLines(niches)}`;
+}
+
+/** El cliente nombró una categoría que hoy no tiene tienda activa. */
+export function formatUnavailableNiche(niche: StoreNiche, stores?: readonly NicheSource[] | null): string {
+  const head = `Ahorita no hay tiendas activas en *${niche.menuLabel}*.`;
+  const offered = nichesOffered(stores);
+  if (!offered.length) {
+    return `${head}\n\nTampoco tengo otra categoría activa por ahora. En cuanto se prenda alguna, escríbeme.`;
+  }
+  return `${head}\n\nEstas sí están:\n\n${numberedNicheLines(offered)}\n\n*¿De dónde quieres?*`;
+}
+
+/** Cierre de una queja: las categorías que sí se pueden pedir ahora. */
+export function formatComplaintFollowup(stores?: readonly NicheSource[] | null): string {
+  const lead = "Cuéntame qué pasó y lo vemos.\n\nPuedo corregir el pedido, cancelarlo o armar uno nuevo. Dime cuál.";
+  const offered = nichesOffered(stores);
+  if (!offered.length) {
+    return `${lead}\n\nAhorita no tengo tiendas activas. En cuanto se prenda alguna, aquí estoy.`;
+  }
+  const names = offered.map((niche) => `*${niche.menuLabel}*`);
+  const list =
+    names.length === 1 ? names[0] : names.length === 2 ? `${names[0]} o ${names[1]}` : `${names.slice(0, -1).join(", ")} o ${names[names.length - 1]}`;
+  return `${lead}\n\nSi vas a pedir, elige: ${list}.`;
+}
+
+/** Texto del prompt: solo las categorías con tienda activa. */
+export function formatFiltrosNegocio(stores: readonly NicheSource[]): string {
+  const offered = nichesOffered(stores);
+  if (!offered.length) return 'ninguno: ahorita no hay tienda activa. No ofrezcas Abarrotes, Restaurantes ni Carnicerías';
+  const quoted = offered.map((niche) => `"${niche.menuLabel}"`);
+  if (quoted.length === 1) return `solo ${quoted[0]}`;
+  if (quoted.length === 2) return `solo ${quoted[0]} y ${quoted[1]}`;
+  return `solo ${quoted.slice(0, -1).join(", ")} y ${quoted[quoted.length - 1]}`;
 }
 
 export function nicheById(id: string): StoreNiche | null {
@@ -335,7 +391,7 @@ export function nicheIdForCategoria(categoria: string | null | undefined): Store
   return null;
 }
 
-export function storesInNiche(stores: UxStore[], nicheId: StoreNicheId): UxStore[] {
+export function storesInNiche(stores: readonly UxStore[], nicheId: StoreNicheId): UxStore[] {
   return stores
     .filter((store) => nicheIdForCategoria(store.categoria) === nicheId)
     .sort((a, b) => Number(b.abierta) - Number(a.abierta) || a.nombre.localeCompare(b.nombre, "es"));
@@ -343,12 +399,7 @@ export function storesInNiche(stores: UxStore[], nicheId: StoreNicheId): UxStore
 
 export function formatNicheStoreList(niche: StoreNiche, stores: UxStore[]): string {
   const mine = storesInNiche(stores, niche.id);
-  if (!mine.length) {
-    return (
-      `Ahorita no tengo ${niche.label.toLowerCase()} activas.\n\n` +
-      `Si quieres, prueba otra. Responde con el número o el nombre.`
-    );
-  }
+  if (!mine.length) return formatUnavailableNiche(niche, stores);
 
   const lines = mine.map((store, index) => {
     if (store.abierta) return `${index + 1}. *${store.nombre}*`;
@@ -590,12 +641,47 @@ function matchNichePhrase(message: string): StoreNiche | null {
   return null;
 }
 
-export function matchNicheChoice(message: string): StoreNiche | null {
+export type NicheChoiceContext = {
+  stores?: readonly NicheSource[] | null;
+  lastBotText?: string;
+};
+
+/**
+ * Menú numerado que el bot acaba de mandar.
+ * El 1 es la primera opción de ESE mensaje, no el orden fijo de los nichos.
+ */
+export function nicheMenuFromBotText(lastBot: string): Map<number, StoreNiche> | null {
+  const plain = String(lastBot ?? "").replace(/\*/g, "");
+  const asks =
+    plain.includes("¿De dónde quieres?") ||
+    plain.includes("Pícale al número o al nombre.") ||
+    plain.includes("Responde con el número o el nombre.") ||
+    plain.includes("Tú dime el antojo y yo lo consigo.");
+  if (!asks) return null;
+  const found = new Map<number, StoreNiche>();
+  for (const raw of plain.split("\n")) {
+    const match = raw.trim().match(/^(\d+)\.\s+(.+?)\s*$/);
+    if (!match) continue;
+    const label = normalizeUxText(match[2]);
+    const niche = CUSTOMER_STORE_NICHES.find(
+      (item) => normalizeUxText(item.menuLabel) === label || normalizeUxText(item.label) === label,
+    );
+    if (niche) found.set(Number(match[1]), niche);
+  }
+  return found.size ? found : null;
+}
+
+export function matchNicheChoice(message: string, context?: NicheChoiceContext): StoreNiche | null {
   const text = normalizeUxText(message);
   if (!text) return null;
 
   const asNumber = parseLeadingNumber(message);
-  if (asNumber != null) return CUSTOMER_STORE_NICHES[asNumber - 1] ?? null;
+  if (asNumber != null) {
+    const menu = context?.lastBotText ? nicheMenuFromBotText(context.lastBotText) : null;
+    if (menu) return menu.get(asNumber) ?? null;
+    if (context?.stores != null) return nichesOffered(context.stores)[asNumber - 1] ?? null;
+    return CUSTOMER_STORE_NICHES[asNumber - 1] ?? null;
+  }
 
   return matchNichePhrase(message);
 }
@@ -621,10 +707,10 @@ function nicheSwitchPhrase(message: string): StoreNiche | null {
   return rest.length < 3 ? niche : null;
 }
 
-function nicheAcceptedInMessage(message: string, lastBotText: string): StoreNiche | null {
+function nicheAcceptedInMessage(message: string, lastBotText: string, stores: UxStore[]): StoreNiche | null {
   const phrase = nicheSwitchPhrase(message);
   if (phrase) return phrase;
-  if (lastBotAskedForNiche(lastBotText)) return matchNicheChoice(message);
+  if (lastBotAskedForNiche(lastBotText)) return matchNicheChoice(message, { stores, lastBotText });
   return null;
 }
 
@@ -763,10 +849,8 @@ function messageNamesRestaurant(message: string, store: UxStore): boolean {
 }
 
 export function lastBotAskedForNiche(lastBot: string): boolean {
-  const plain = lastBot.replace(/\*/g, "");
-  if (plain.includes("¿De dónde quieres?") && plain.includes("1. Abarrotes") && plain.includes("2. Restaurantes")) {
-    return true;
-  }
+  const menu = nicheMenuFromBotText(lastBot);
+  if (menu && menu.size > 0) return true;
   const asked =
     lastBot.includes("Tú dime el antojo y yo lo consigo.") ||
     lastBot.includes("Pícale al número o al nombre.") ||
@@ -1043,7 +1127,7 @@ export function classifyCustomerTurn(params: {
   }
 
   if (hasBusiness) {
-    const accepted = nicheAcceptedInMessage(message, lastBotText);
+    const accepted = nicheAcceptedInMessage(message, lastBotText, stores);
     const currentNiche = storeFromId ? nicheIdForCategoria(storeFromId.categoria) : null;
     if (accepted && (!currentNiche || accepted.id !== currentNiche)) {
       const mine = storesInNiche(stores, accepted.id);
@@ -1083,7 +1167,7 @@ export function classifyCustomerTurn(params: {
   }
 
   if (!hasItems && !hasBusiness && lastBotAskedForNiche(lastBotText)) {
-    const niche = matchNicheChoice(message);
+    const niche = matchNicheChoice(message, { stores, lastBotText });
     if (niche) return { type: "show_niche", nicheId: niche.id };
     if (storeFromMessage && messageIsStorePickOnly(message, storeFromMessage)) {
       return { type: "pick_store", store: storeFromMessage };
@@ -1096,7 +1180,7 @@ export function classifyCustomerTurn(params: {
   }
 
   if (!hasItems && !hasBusiness) {
-    const niche = matchNicheChoice(message);
+    const niche = matchNicheChoice(message, { stores, lastBotText });
     if (niche && normalizeUxText(message).length <= 40) return { type: "show_niche", nicheId: niche.id };
     if (storeFromMessage && messageIsStorePickOnly(message, storeFromMessage)) {
       return { type: "pick_store", store: storeFromMessage };
@@ -1149,12 +1233,12 @@ function renderPickedStore(store: UxStore): CustomerUxRender {
 export function renderCustomerTurn(turn: CustomerTurn, stores: UxStore[], lastBotText: string): CustomerUxRender | null {
   if (turn.type === "continue" || turn.type === "running_total") return null;
   if (turn.type === "greeting") {
-    return { kind: "text", text: buildGreeting(), rememberStore: null, clearActiveStore: false };
+    return { kind: "text", text: buildGreeting(new Date(), stores), rememberStore: null, clearActiveStore: false };
   }
   if (turn.type === "show_niche") {
     const niche = nicheById(turn.nicheId);
     const text = !niche
-      ? buildGreeting()
+      ? buildGreeting(new Date(), stores)
       : turn.releaseHeldStore
         ? formatNicheSwitchList(niche, stores)
         : formatNicheStoreList(niche, stores);
@@ -1171,7 +1255,7 @@ export function renderCustomerTurn(turn: CustomerTurn, stores: UxStore[], lastBo
     if (mine.length === 1) return renderPickedStore(mine[0]);
     return {
       kind: "text",
-      text: niche ? formatNicheSwitchList(niche, stores) : buildGreeting(),
+      text: niche ? formatNicheSwitchList(niche, stores) : buildGreeting(new Date(), stores),
       rememberStore: null,
       clearActiveStore: true,
     };
@@ -1185,7 +1269,7 @@ export function renderCustomerTurn(turn: CustomerTurn, stores: UxStore[], lastBo
       const listed = nicheListedInLastBot(lastBotText);
       return {
         kind: "text",
-        text: listed ? formatNicheStoreList(listed, stores) : buildGreeting(),
+        text: listed ? formatNicheStoreList(listed, stores) : buildGreeting(new Date(), stores),
         rememberStore: null,
         clearActiveStore: false,
       };

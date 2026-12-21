@@ -71,7 +71,15 @@ const tiendaSrc = read("src/app/app/tienda/[id]/page.tsx");
 check("tienda-todos", tiendaSrc.includes('useState("todos")') && tiendaSrc.includes("Cargar más") && tiendaSrc.includes("FILTER_SHELVES") && !tiendaSrc.includes(">Otros<"));
 check("carrito-flotante", read("src/components/app/Shell.tsx").includes("carrito-flotante"));
 const inicio = read("src/app/app/page.tsx");
-check("inicio-categorias", inicio.includes("tarjeta-grande") && inicio.includes("/app/categoria/") && !inicio.includes("tarjeta-mini") && !inicio.includes("/api/app/categorias"));
+check(
+  "inicio-categorias",
+  inicio.includes("tarjeta-grande") &&
+    inicio.includes("/app/categoria/") &&
+    !inicio.includes("tarjeta-mini") &&
+    inicio.includes('fetch("/api/app/categorias", { cache: "no-store" })') &&
+    inicio.includes("categoriesWithStores") &&
+    inicio.includes("Ahorita no hay tiendas activas"),
+);
 check("carniceria-kilos", tiendaSrc.includes("SelectorKilos") && tiendaSrc.includes('unidad: carniceria ? "kg" : "pieza"'));
 check("kilos-cuarto", parseKilos("1/4") === 0.25 && parseKilos("¼") === 0.25 && formatKilos(0.25) === "¼ kg");
 check("kilos-medio", parseKilos("0,5") === 0.5 && parseKilos(0.5) === 0.5 && formatKilos(0.5) === "½ kg" && butcherLine("Pulpa de puerco", 0.5) === "½ kg Pulpa de puerco");

@@ -55,6 +55,8 @@ import { askCustomerAboutRemovedItems, dispatchCotizacionToStore, finalizeStoreQ
 import { cancelBecauseNoCourier, findAvailableCouriers, offerOrderToCouriers } from "@/lib/services/courierHandoff";
 import {
   buildGreeting,
+  formatComplaintFollowup,
+  formatFiltrosNegocio,
   catalogMenuImageKind,
   catalogUsesMenuImage,
   classifyCustomerTurn,
@@ -184,8 +186,8 @@ async function isAdminSender(phone: string): Promise<boolean> {
   return sender === admin || sender.slice(-10) === admin.slice(-10);
 }
 
-function buildSaludoInicial(): string {
-  return buildGreeting(new Date());
+function buildSaludoInicial(stores?: Array<{ categoria?: string | null }>): string {
+  return buildGreeting(new Date(), stores);
 }
 
 function ensureSafeLlmOrderState(value: unknown, fallbackStage = "collecting"): MandaloAgentResponse["order_state"] {
@@ -303,8 +305,9 @@ async function holdGeneralBot(
   return { ok: true, role: "cliente", accion: "fase_repregunta", phase: blocked.phase };
 }
 
-function customerCancelText(lead: string): string {
-  return withCategoryMenu(lead);
+async function customerCancelText(lead: string): Promise<string> {
+  const stores = await loadUxStores().catch(() => undefined);
+  return withCategoryMenu(lead, stores);
 }
 
 export { parseIncomingWhatsAppMessage };
@@ -509,13 +512,17 @@ export async function getLLMResponse(params: {
   }
 
   const model = getOpenAIModel();
+  const tiendasParaMenu = [...tiendas, ...tiendasCerradas].map((row) => ({
+    categoria: row.categoria == null ? null : String(row.categoria),
+  }));
   const system = buildMandaloSystemPrompt({
     negociosDisponibles: tiendas_text,
     negociosCerrados: tiendasCerradas_text,
     repartidoresActivos: String(params.supabaseJson?.repartidores_text ?? "(sin repartidores)"),
     zonasCobertura: zonasCobertura_text,
     historial: String(params.supabaseJson?.historial_text ?? ""),
-    saludoInicial: buildSaludoInicial(),
+    saludoInicial: buildSaludoInicial(tiendasParaMenu),
+    filtrosNegocio: formatFiltrosNegocio(tiendasParaMenu),
     horarioMandaloText: `de ${formatHour12(MANDALO_HORA_APERTURA)} a ${formatHour12(MANDALO_HORA_CIERRE)}`,
     menuTiendaCatalogo: menuTiendaCatalogo_text,
     categoriasTienda: categoriasTienda_text,
@@ -1111,7 +1118,7 @@ async function handleAwaitingProductList(
 
   if (replyKind === "cancel") {
     await cancelOpenPedido(pedido, telefono, "cliente_rechazo_productos");
-    const msg = customerCancelText(`✅ *Pedido #${pedido.id} cancelado.*\n\nNo se te cobra nada.\n\nCuando quieras hacer uno nuevo, aquí estoy.`);
+    const msg = await customerCancelText(`✅ *Pedido #${pedido.id} cancelado.*\n\nNo se te cobra nada.\n\nCuando quieras hacer uno nuevo, aquí estoy.`);
     await rememberCursor(telefono, "categoria", null);
     await sendWhatsApp(telefono, msg);
     await guardarMensajeChat({ telefono, texto: msg, estado: "bot" }).catch(() => {});
@@ -1301,7 +1308,7 @@ async function handleEsperandoConfirmacionInicial(
   if (orderingStepAfterCustomer({ step: "final_ticket", customerMessage: mensaje }) !== "store") {
     if (isBareOrderRejection(mensaje)) {
       await cancelOpenPedido(pedido, telefono, "cliente_rechazo_confirmacion_inicial");
-      const msg = customerCancelText(`✅ *Pedido #${pedido.id} cancelado.*\n\nNo se te cobra nada.\n\nCuando quieras hacer uno nuevo, aquí estoy.`);
+      const msg = await customerCancelText(`✅ *Pedido #${pedido.id} cancelado.*\n\nNo se te cobra nada.\n\nCuando quieras hacer uno nuevo, aquí estoy.`);
       await rememberCursor(telefono, "categoria", null);
       await sendWhatsApp(telefono, msg);
       await guardarMensajeChat({ telefono, texto: msg, estado: "bot" }).catch(() => {});
@@ -2149,7 +2156,7 @@ async function tryDeterministicCustomerUx(params: {
   if (rendered.kind === "menu") await sendCatalogMenu(params.telefono, rendered.store, rendered.text);
   else await sendWhatsApp(params.telefono, rendered.text);
   await guardarMensajeChat({ telefono: params.telefono, texto: rendered.text, estado: "bot" }).catch(() => {});
-  const cursor = phaseForUxTurn(turn);
+  const cursor = phaseForUxTurn(turn, stores);
   await rememberCursor(params.telefono, cursor.phase, cursor.nicheId);
   return { ok: true, role: "cliente", accion: `ux_${turn.type}` };
 }
@@ -2665,7 +2672,7 @@ async function handleFixedCatalogTurn(
   const replyKind = classifyProductListReply(mensaje);
   if (!pending && flags?.awaitingProductConfirm && replyKind === "cancel") {
     await cancelOpenPedido(pedido, telefono, "cliente_rechazo_productos");
-    const msg = customerCancelText(`✅ *Pedido #${pedido.id} cancelado.*\n\nNo se te cobra nada.\n\nCuando quieras hacer uno nuevo, aquí estoy.`);
+    const msg = await customerCancelText(`✅ *Pedido #${pedido.id} cancelado.*\n\nNo se te cobra nada.\n\nCuando quieras hacer uno nuevo, aquí estoy.`);
     await rememberCursor(telefono, "categoria", null);
     await sendWhatsApp(telefono, msg);
     await guardarMensajeChat({ telefono, texto: msg, estado: "bot" }).catch(() => {});
@@ -3152,10 +3159,8 @@ async function handleClienteMessage(
     (openPedido.estado === "seleccion_productos" || openPedido.estado === "confirmacion_cliente");
   if (shouldEscalateComplaint(mensaje, { editingOrder })) {
     await guardarMensajeChat({ telefono, texto: String(mensaje ?? ""), estado: "cliente" }).catch(() => {});
-    const msg =
-      "Cuéntame qué pasó y lo vemos.\n\n" +
-      "Puedo corregir el pedido, cancelarlo o armar uno nuevo. Dime cuál.\n\n" +
-      "Si vas a pedir, elige: *Abarrotes*, *Restaurantes* o *Carnicerías*.";
+    const menuStores = await loadUxStores().catch(() => undefined);
+    const msg = formatComplaintFollowup(menuStores);
     await sendWhatsApp(telefono, msg);
     await guardarMensajeChat({ telefono, texto: msg, estado: "bot" }).catch(() => {});
     return { ok: true, role: "cliente", accion: "queja_atendida" };
@@ -3225,9 +3230,10 @@ async function handleClienteMessage(
       });
     }
     setSessionFlag(telefono, { pedido_en_proceso: true });
+    const menuStores = await loadUxStores().catch(() => undefined);
     const msg = wantsNewOrder
-      ? `✅ *Pedido anterior cancelado.*\n\n${buildGreeting()}`
-      : customerCancelText("✅ *Listo, cancelé tu pedido.*\n\nCuando quieras hacer uno nuevo, aquí estoy.");
+      ? `✅ *Pedido anterior cancelado.*\n\n${buildGreeting(new Date(), menuStores)}`
+      : await customerCancelText("✅ *Listo, cancelé tu pedido.*\n\nCuando quieras hacer uno nuevo, aquí estoy.");
     await rememberCursor(telefono, "categoria", null);
     await sendWhatsApp(telefono, msg);
     await guardarMensajeChat({ telefono, texto: msg, estado: "bot" }).catch(() => {});

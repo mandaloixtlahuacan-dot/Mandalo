@@ -17,7 +17,7 @@ export default function CategoryPage() {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    void fetch("/api/app/categorias")
+    void fetch("/api/app/categorias", { cache: "no-store" })
       .then((response) => response.json())
       .then((body: { ok?: boolean; categorias?: Category[]; mensaje?: string }) => {
         if (!body.ok) {

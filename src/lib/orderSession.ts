@@ -11,7 +11,9 @@ import {
   formatNicheStoreList,
   nicheById,
   nicheListedInLastBot,
+  storesInNiche,
   type CustomerTurn,
+  type NicheSource,
   type UxStore,
 } from "@/lib/customerUx";
 import { isBareOrderRejection, isCancelIntent, isConversationModeMessage, isNewOrderIntent, isYesConfirmation, normalizeMessageIntentText } from "@/lib/messages";
@@ -25,16 +27,20 @@ export function isOrderPhase(value: unknown): value is OrderPhase {
   return typeof value === "string" && PHASES.has(value as OrderPhase);
 }
 
-export function withCategoryMenu(body: string): string {
+export function withCategoryMenu(body: string, stores?: readonly NicheSource[] | null): string {
   const text = String(body ?? "").trim();
-  if (!text) return buildGreeting();
+  const menu = buildGreeting(new Date(), stores);
+  if (!text) return menu;
   if (text.includes("¿De dónde quieres?")) return text;
-  return `${text}\n\n${buildGreeting()}`;
+  return `${text}\n\n${menu}`;
 }
 
-export function phaseForUxTurn(turn: CustomerTurn): { phase: OrderPhase; nicheId: string | null } {
+export function phaseForUxTurn(turn: CustomerTurn, stores?: readonly UxStore[]): { phase: OrderPhase; nicheId: string | null } {
   if (turn.type === "greeting") return { phase: "categoria", nicheId: null };
-  if (turn.type === "show_niche" || turn.type === "switch_niche") return { phase: "tienda", nicheId: turn.nicheId };
+  if (turn.type === "show_niche" || turn.type === "switch_niche") {
+    if (stores && storesInNiche(stores, turn.nicheId).length === 0) return { phase: "categoria", nicheId: null };
+    return { phase: "tienda", nicheId: turn.nicheId };
+  }
   if (turn.type === "pick_store" || turn.type === "ask_menu" || turn.type === "ask_category") return { phase: "ejemplo", nicheId: null };
   return { phase: "pedido", nicheId: null };
 }
@@ -84,14 +90,16 @@ export function reaskForPhase(params: {
   const nicheId = params.nicheId ?? listed?.id ?? null;
   if ((params.phase === "tienda" || listed) && nicheId) {
     const niche = nicheById(nicheId);
-    if (niche) return { phase: "tienda", nicheId, text: formatNicheStoreList(niche, params.stores) };
+    if (niche && storesInNiche(params.stores, niche.id).length > 0) {
+      return { phase: "tienda", nicheId, text: formatNicheStoreList(niche, params.stores) };
+    }
   }
   if (params.phase === "ejemplo" || params.phase === "pedido" || params.phase === "ubicacion") {
     const store = params.stores.find((item) => item.id === params.businessId) ?? null;
     if (store && !store.usaCatalogoFijo) return { phase: params.phase === "ubicacion" ? "ubicacion" : "ejemplo", nicheId: null, text: formatAbarrotesStoreAck(store) };
     if (store) return { phase: "ejemplo", nicheId: null, text: formatCatalogMenuCaption(store) };
   }
-  return { phase: "categoria", nicheId: null, text: buildGreeting() };
+  return { phase: "categoria", nicheId: null, text: buildGreeting(new Date(), params.stores) };
 }
 
 /**
