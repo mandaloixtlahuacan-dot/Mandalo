@@ -2,7 +2,7 @@ import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
 import { ensureMxWhatsappIntl } from "@/lib/roles";
 import { cancelPedidoInactivo, getPedidoById, setPedidoEstado, type PedidoFullRecord } from "@/lib/repositories/pedidoRepositoryV2";
 import * as outboxRepository from "@/lib/repositories/outboxRepository";
-import { formatCourierCancelNotice } from "@/lib/customerUx";
+import { formatCourierCancelNotice, type NicheSource } from "@/lib/customerUx";
 import {
   formatProductAdjustmentReminder,
   formatStorePendingReminder,
@@ -405,11 +405,27 @@ export function createOrderTimeoutWorker() {
     }
   }
 
+  async function activeMenuStores(): Promise<NicheSource[] | undefined> {
+    try {
+      const { data, error } = await getSupabaseAdmin().from("tiendas").select("categoria").eq("activa", true).limit(500);
+      if (error) throw error;
+      return (data ?? []).map((row) => ({
+        categoria: (row as { categoria?: unknown }).categoria == null ? null : String((row as { categoria?: unknown }).categoria),
+      }));
+    } catch (e: unknown) {
+      console.error("[orderTimeoutWorker] no pude leer las categorías activas; el menú sale completo", {
+        message: errorMessage(e),
+      });
+      return undefined;
+    }
+  }
+
   async function processExpirations(
     config: TimeoutKindConfig,
     nowIso: string,
     limit: number,
     summary: OrderTimeoutWorkerRunSummary,
+    menuStores: NicheSource[] | undefined,
   ): Promise<void> {
     const ids = await findExpiredPedidoIds(config, nowIso, limit);
 
@@ -421,7 +437,7 @@ export function createOrderTimeoutWorker() {
 
         for (const notice of config.buildCancelNotices(pedido)) {
           const outbound =
-            notice.destinatarioTipo === "cliente" ? { ...notice, body: withCategoryMenu(notice.body) } : notice;
+            notice.destinatarioTipo === "cliente" ? { ...notice, body: withCategoryMenu(notice.body, menuStores) } : notice;
           await sendNotice(pedidoId, config.kind, noticeTag("cancel", notice), outbound);
           if (outbound.destinatarioTipo === "cliente") {
             await resetCustomerToCategoryMenu(pedido.clienteTelefono, outbound.body).catch((resetError: unknown) => {
@@ -604,9 +620,10 @@ export function createOrderTimeoutWorker() {
         failed: 0,
       };
 
+      const menuStores = await activeMenuStores();
       for (const config of TIMEOUT_CONFIGS) {
         await processReminders(config, nowIso, limit, summary);
-        await processExpirations(config, nowIso, limit, summary);
+        await processExpirations(config, nowIso, limit, summary, menuStores);
       }
 
       await processBuildingNudges(nowMs, limit, summary);

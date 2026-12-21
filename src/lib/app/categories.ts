@@ -53,3 +53,8 @@ export function categoryForStore(store: { nombre: string; categoria: string | nu
 export function categoryTitle(id: StoreNicheId | AppCategoryId): string {
   return APP_CATEGORIES.find((item) => item.id === id)?.titulo ?? id;
 }
+
+/** La pantalla de inicio solo pinta categorías con al menos una tienda activa. */
+export function categoriesWithStores<T extends { tiendas: readonly unknown[] }>(blocks: readonly T[]): T[] {
+  return blocks.filter((block) => block.tiendas.length > 0);
+}

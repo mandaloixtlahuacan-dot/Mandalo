@@ -4,11 +4,12 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 
 import { ArtCarniceria, ArtRestaurante, ArtTienda } from "@/components/app/art";
-import { APP_CATEGORIES, type AppCategoryId } from "@/lib/app/categories";
+import { APP_CATEGORIES, categoriesWithStores } from "@/lib/app/categories";
 
 type User = { nombre: string };
+type RemoteCategory = { id: string; titulo: string; detalle: string; tiendas: unknown[] };
 
-function ArteCategoria({ id }: { id: AppCategoryId }) {
+function ArteCategoria({ id }: { id: string }) {
   if (id === "restaurantes") return <ArtRestaurante />;
   if (id === "carnicerias") return <ArtCarniceria />;
   return <ArtTienda />;
@@ -22,6 +23,8 @@ export default function AppHomePage() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [q, setQ] = useState("");
+  const [remotas, setRemotas] = useState<RemoteCategory[] | null>(null);
+  const [cargaError, setCargaError] = useState("");
 
   useEffect(() => {
     void fetch("/api/app/sesion")
@@ -30,6 +33,20 @@ export default function AppHomePage() {
         if (body.usuario) setUsuario(body.usuario);
       })
       .catch(() => undefined);
+    void fetch("/api/app/categorias", { cache: "no-store" })
+      .then((response) => response.json())
+      .then((body: { ok?: boolean; categorias?: RemoteCategory[]; mensaje?: string }) => {
+        if (!body.ok) {
+          setCargaError(body.mensaje || "No pude cargar las categorías.");
+          setRemotas([]);
+          return;
+        }
+        setRemotas(categoriesWithStores(body.categorias ?? []));
+      })
+      .catch(() => {
+        setCargaError("No pude cargar las categorías.");
+        setRemotas([]);
+      });
   }, []);
 
   async function submit() {
@@ -51,7 +68,8 @@ export default function AppHomePage() {
   }
 
   const consulta = fold(q);
-  const categorias = APP_CATEGORIES.filter((category) => {
+  const activas = remotas ?? [];
+  const categorias = activas.filter((category) => {
     if (!consulta) return true;
     return fold(category.titulo).includes(consulta) || fold(category.detalle).includes(consulta);
   });
@@ -81,17 +99,25 @@ export default function AppHomePage() {
         {error ? <p className="aviso error">{error}</p> : null}
       </section>
 
-      {consulta && categorias.length === 0 ? <p className="ayuda">No encontré esa categoría.</p> : null}
+      {remotas === null && !cargaError ? <p className="ayuda">Cargando…</p> : null}
+      {cargaError ? <p className="aviso error">{cargaError}</p> : null}
+      {remotas && remotas.length === 0 && !consulta ? (
+        <p className="aviso">Ahorita no hay tiendas activas. En cuanto se prenda alguna, aparece aquí.</p>
+      ) : null}
+      {consulta && categorias.length === 0 && activas.length > 0 ? <p className="ayuda">No encontré esa categoría.</p> : null}
       <div className="tarjetas-grandes">
-        {categorias.map((category) => (
-          <Link key={category.id} href={`/app/categoria/${category.id}`} className="tarjeta-grande" style={{ background: category.suave }}>
-            <span>
-              <strong>{category.titulo}</strong>
-              <span>{category.detalle}</span>
-            </span>
-            <ArteCategoria id={category.id} />
-          </Link>
-        ))}
+        {categorias.map((category) => {
+          const visual = APP_CATEGORIES.find((item) => item.id === category.id);
+          return (
+            <Link key={category.id} href={`/app/categoria/${category.id}`} className="tarjeta-grande" style={{ background: visual?.suave }}>
+              <span>
+                <strong>{category.titulo}</strong>
+                <span>{category.detalle}</span>
+              </span>
+              <ArteCategoria id={visual?.id ?? category.id} />
+            </Link>
+          );
+        })}
       </div>
     </>
   );

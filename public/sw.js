@@ -1,5 +1,5 @@
 /* Mándalo PWA. No intercepta /api: el webhook de WhatsApp y la app viven en el mismo origen. */
-const CACHE = "mandalo-app-v1";
+const CACHE = "mandalo-app-v2";
 
 self.addEventListener("install", (event) => {
   event.waitUntil(

@@ -63,7 +63,7 @@ El deployment que ya estaba construido no las toma. Hace falta un deploy nuevo. 
 
 | Cambio | Dónde |
 |---|---|
-| Categorías o el texto de cada una | `src/lib/app/categories.ts` y, si es un nicho nuevo del bot, `CUSTOMER_STORE_NICHES` |
+| Categorías o el texto de cada una | `src/lib/app/categories.ts` y, si es un nicho nuevo del bot, `CUSTOMER_STORE_NICHES`. El inicio de `/app` solo muestra las que tienen tienda `activa`; las lee de `/api/app/categorias` sin caché. La URL directa de una categoría vacía sigue avisando que no hay tienda. |
 | Envío o servicio | `src/lib/ordenes.ts` (`DELIVERY_FEE`, `MANDALO_SERVICE_FEE`) |
 | Extras y salsas | `RESTAURANT_EXTRAS` y `SALSA_SUGERENCIAS` en `src/components/app/cart.tsx`, y `EXTRAS_OK` en `src/lib/app/placeOrder.ts`. Solo cuentan si la tienda es restaurante. |
 | Anaqueles de Peke's | `src/lib/app/shelves.ts` |
